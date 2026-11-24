@@ -51,3 +51,14 @@ def test_release_fingerprint_follows_assets():
     r2 = Release("o/r", "t", "n", "c" * 40, "p", {"x.deb": Asset("x.deb", 1, "bb", "t", "u")})
     assert r1.fingerprint == Release("o/r", "t", "n", "c" * 40, "p", {"x.deb": a}).fingerprint
     assert r1.fingerprint != r2.fingerprint
+
+
+def test_report_completeness_by_schema():
+    import pytest
+    from espotek_qa.runner import report_complete
+
+    assert report_complete({"schema_version": 1}) is True  # written once, at the end
+    assert report_complete({"schema_version": 2, "complete": False}) is False
+    assert report_complete({"schema_version": 2, "complete": True}) is True
+    with pytest.raises(ValueError):
+        report_complete({"schema_version": 3})

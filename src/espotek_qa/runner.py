@@ -9,14 +9,13 @@ every test passed. The server merges its install checks into that report."""
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
 import traceback
-from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +26,7 @@ from .config import PATHS, Config, log
 from .platforms import Target
 from .platforms.registry import targets_for
 from .release import Release, fetch_asset
+from .locks import flock
 from .session import Session
 
 AUTO_QA_TIMEOUT_S = 2 * 3600
@@ -35,6 +35,9 @@ AUTO_QA_TIMEOUT_S = 2 * 3600
 AUTO_QA_STARTUP_S = 120
 POLL_S = 10
 SCREEN_EVERY_S = 20
+# The guest's output is pulled while --auto-qa runs (its report.json is rewritten after
+# every test), so a VM that dies mid-run still leaves everything recorded until then.
+PULL_EVERY_S = 30
 # The release's own macOS labrador-cli, run natively on the host, puts the board on the
 # release's firmware before a run and checks it after every target.
 MAC_DMG = "Labrador-for-macOS.dmg"
@@ -57,29 +60,6 @@ def write_json(path: Path, data: dict) -> None:
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.chmod(tmp, 0o644)
     tmp.rename(path)
-
-
-@contextmanager
-def flock(path: Path, what: str):
-    """Exclusive flock(2) on a shared lock file, waiting with progress."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
-        t0 = time.monotonic()
-        last = 0.0
-        while True:
-            try:
-                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                waited = time.monotonic() - t0
-                if waited - last >= 30:
-                    log(f"waiting for the {what} lock ({path}), {waited:.0f}s so far")
-                    last = waited
-                time.sleep(2)
-        try:
-            yield
-        finally:
-            fcntl.flock(f, fcntl.LOCK_UN)
 
 
 class Run:
@@ -170,7 +150,10 @@ class Run:
             message = f"{type(e).__name__}: {e}"
             (tdir / "logs" / "error.txt").write_text(traceback.format_exc())
             log(f"{target.id}: ERROR {message}")
-            outcome = Outcome(None, None, f"the run broke before --auto-qa finished: {message}")
+            pulled = tdir / "auto-qa" / "report.json"
+            partial = json.loads(pulled.read_text()) if pulled.exists() else None
+            held = f"; the report keeps the {len(partial['tests'])} tests recorded before that" if partial else ""
+            outcome = Outcome(partial, None, f"the run broke before --auto-qa finished: {message}{held}")
 
         # A target must leave the board as it found it: a crash mid-flash (QEMU aborts when
         # the board re-enumerates) would otherwise poison every target after it.
@@ -221,7 +204,7 @@ class Run:
                 guest.get(f"{stage}/auto-qa.log", logs / "auto-qa.log")
             if guest.run(platform.file_exists_cmd(platform.abs_path("out", "progress.log")),
                          timeout=60, check=False).returncode == 0:
-                guest.get(f"{stage}/out", tdir / "auto-qa")
+                pull_output(guest, platform, tdir)
             have_report = (tdir / "auto-qa" / "report.json").exists()
 
         if outcome == "never started":
@@ -234,6 +217,8 @@ class Run:
         else:
             problem = None
         report = json.loads((tdir / "auto-qa" / "report.json").read_text()) if have_report else None
+        if problem is None and report is not None and not report_complete(report):
+            problem = f"--auto-qa exited {exit_code} before finishing; its report holds {len(report['tests'])} tests"
         return Outcome(report, exit_code, problem)
 
     def _watch(self, target: Target, sess: Session, screens: "Screens") -> tuple[str, int | None]:
@@ -242,8 +227,8 @@ class Run:
         platform = target.platform
         guest = sess.guest
         progress = platform.abs_path("out", "progress.log")
-        live_log = self.dir / target.id / "logs" / "progress.log"
         t0 = time.monotonic()
+        last_pull = 0.0
         last_screen = 0.0
         last_tail = ""
         started = False
@@ -260,9 +245,11 @@ class Run:
                 if tail != last_tail:
                     log(f"{target.id}: {tail[:200]}")
                     last_tail = tail
-                    # Keep a copy outside the guest: if the VM dies, its disk (and this log) goes too.
-                    guest.get(f"{platform.stage_dir()}/out/progress.log", live_log)
             now = time.monotonic()
+            if started and now - last_pull >= PULL_EVERY_S:
+                # Keep a copy outside the guest: if the VM dies, its disk goes with it.
+                pull_output(guest, platform, self.dir / target.id)
+                last_pull = now
             if now - last_screen >= SCREEN_EVERY_S:
                 screens.take(sess, tail[:200])
                 last_screen = now
@@ -278,6 +265,28 @@ class Run:
             time.sleep(POLL_S)
 
 
+def report_complete(report: dict) -> bool:
+    """Whether --auto-qa finished writing this report. Schema 1 (releases up to 4d60d71)
+    writes report.json once, at the end; schema 2 rewrites it after every test and says."""
+    version = report["schema_version"]
+    if version == 1:
+        return True
+    if version == 2:
+        return report["complete"]
+    raise ValueError(f"unsupported --auto-qa report schema_version {version}")
+
+
+def pull_output(guest, platform, tdir: Path) -> None:
+    """Copy the guest's --auto-qa output directory to <target>/auto-qa, replacing the last copy."""
+    pulled = tdir / ".auto-qa-pull"
+    if pulled.exists():
+        shutil.rmtree(pulled)
+    guest.get(f"{platform.stage_dir()}/out", pulled)
+    if (tdir / "auto-qa").exists():
+        shutil.rmtree(tdir / "auto-qa")
+    pulled.rename(tdir / "auto-qa")
+
+
 def counts_of(tests: list[dict]) -> dict:
     counts = {"pass": 0, "fail": 0, "skip": 0, "error": 0}
     for t in tests:
@@ -291,8 +300,7 @@ def write_target_report(tdir: Path, target: Target, checks: list[Checks], *, aut
     tests = [item for group in checks for item in group.items]
     screenshots: list[dict] = []
     if auto_qa_report is not None:
-        if auto_qa_report["schema_version"] != 1:
-            raise ValueError(f"unsupported --auto-qa report schema_version {auto_qa_report['schema_version']}")
+        report_complete(auto_qa_report)  # validates the schema version
         for t in auto_qa_report["tests"]:
             t = dict(t)
             t["artifacts"] = [dict(a, path=f"auto-qa/{a['path']}") for a in t["artifacts"]]
@@ -302,7 +310,7 @@ def write_target_report(tdir: Path, target: Target, checks: list[Checks], *, aut
         tests.append({"id": "auto_qa.run", "group": "auto_qa", "title": "labrador --auto-qa ran to completion",
                       "status": "error", "duration_s": 0, "message": problem, "measurements": [],
                       "artifacts": [{"path": "logs/auto-qa.log", "kind": "log", "caption": "app stdout/stderr"},
-                                    {"path": "logs/progress.log", "kind": "log", "caption": "--auto-qa progress"}]})
+                                    {"path": "auto-qa/progress.log", "kind": "log", "caption": "--auto-qa progress"}]})
     counts = counts_of(tests)
     report = {
         "schema_version": 1,
@@ -342,7 +350,7 @@ class Screens:
 
 def run_release(cfg: Config, release: Release, *, target_ids: list[str] | None) -> Run:
     targets = targets_for(cfg, target_ids)
-    with flock(PATHS.vm_lock, "VM"):
+    with flock(PATHS.run_lock, "run"):
         run = Run(cfg, release, targets)
         run.execute()
         return run

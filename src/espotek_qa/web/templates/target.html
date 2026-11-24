@@ -12,7 +12,7 @@
 <p class="muted">Logs:
   <a href="{{ f('logs/install.log') }}">install</a> ·
   <a href="{{ f('logs/auto-qa.log') }}">app output</a> ·
-  <a href="{{ f('logs/progress.log') }}">--auto-qa progress</a> ·
+  <a href="{{ f('auto-qa/progress.log') }}">--auto-qa progress</a> ·
   <a href="{{ f('logs/serial.log') }}">serial console</a> ·
   <a href="{{ f('logs/qemu.log') }}">qemu</a> ·
   {% if entry.result == 'error' %}<a href="{{ f('logs/error.txt') }}"><b>traceback</b></a> ·{% endif %}

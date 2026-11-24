@@ -19,14 +19,20 @@ The tour now uses 891 Hz / 557 Hz (labrador branch `auto-qa-weird-freq`).
 Expected fix: plug the board straight into the Air (USB-C to micro-USB cable,
 no hub). Not yet verified, because it needs hands.
 
-### CH2's square looks like double its set frequency in the GUI
-In the tour's scope screenshots the SG2 square shows about twice as many
-cycles as it should: set to 500 Hz it drew about 30 cycles in 30 ms (1 kHz),
-set to 557 Hz about 33 (1.1 kHz). The in-process `hw.siggen.ch2.square_2khz`
-test of the same generator passes at 2 kHz. Frame loss would distort both
-channels alike, but CH1's sine doesn't double the same way. Unexplained; it
-may be the GUI's signal-generator path for SG2. Worth re-checking once the
-board is off the hub.
+### Lost frames make every signal read as 1 kHz
+In the tour's screenshots the SG2 square looked like about twice its set
+frequency (500 Hz drew like 1 kHz, 557 Hz like 1.1 kHz), and the first guess
+was a GUI bug. It isn't: librador fills a lost frame with a repeat of the
+previous one, and with half the frames lost that stamps a 1 ms period on any
+signal. Natively on air over bulk, `labrador-cli measure` read the 891 Hz sine
+as 950.7 Hz and the 557 Hz square as 960.0 Hz, and a 15 s `stream-test` found
+the median period of both inputs at exactly 375 samples (1000 Hz) with 7,405 of
+14,986 frames dropped.
+
+### An intermittent "copying CH2's samples failed (code -2)"
+One native macOS run of release 4d60d71 errored `hw.gain.x32` with "copying
+CH2's samples failed (code -2)"; the next run passed it. Not reproduced yet;
+librador's sample copy returning -2 under the lossy link is the suspect.
 
 ### The .deb doesn't declare libopengl0 (release c9a578a and later)
 `Depends: libgl1` is declared, but `/usr/bin/labrador` links `libOpenGL.so.0`,
@@ -63,7 +69,21 @@ than the device has, apparently a stale descriptor from before the
 re-enumeration. Worse, the crash came between the two flashes, so the board
 was left on firmware 0x0007 and every later target in that run failed
 `hw.board.present`. The board was restored natively on the host with
-`labrador-cli update-firmware`.
+`labrador-cli update-firmware`, and every run now checks and restores the
+board after each target (`board.firmware_after`).
+
+Likely mechanism (a hypothesis, not yet confirmed with QEMU's `usb_host_*`
+trace events): the flashing code calls `libusb_reset_device` (libdfuprog in
+`STATE_APP_DETACH` / `STATE_DFU_MANIFEST_WAIT_RESET` and on `launch`, librador's
+`send_device_reset`). QEMU forwards a guest's reset to the host, and libusb on
+macOS implements it by re-enumerating the device under the same handle. The
+board comes back as a different device (DFU bootloader 03eb:2fe4 becoming the
+app 03eb:ba94, or the reverse) behind a QEMU `usb-host` object that still holds
+the old descriptors, so the first SET_INTERFACE to alt 1 trips the assert. On
+a Linux host the kernel would report a new device instead. If that's right,
+firmware flashing can't be tested in QEMU VMs on a macOS host at all, and the
+round trip belongs to the native macOS target (and to Linux/Windows machines
+with their own boards).
 
 ### Inside the Linux VM the board connects but measurements fail
 In the same run, `hw.board.present` passed in the VM and then the wiring

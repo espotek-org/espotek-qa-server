@@ -77,7 +77,13 @@ the next batch of new tests; that must not happen again.
    through the desktop-session job runner). It follows `<out_dir>/progress.log`
    and takes host-side screendumps of the VM display every 20 s, so OS-level
    dialogs that block a run show up in the results.
-4. The install checks and the app's `report.json` are merged into
+4. Before the first target, and again after every target, the release's own
+   macOS `labrador-cli update-firmware` (from the DMG, run natively on the
+   host) checks the board. A target that leaves the board on other firmware
+   fails `board.firmware_after` and the board is reflashed before the next
+   one: QEMU can abort halfway through a firmware round trip (see
+   FINDINGS.md), and the stuck board would otherwise fail every later target.
+5. The install checks, the board check and the app's `report.json` are merged into
    `results/<run-id>/<target>/report.json`; `run.json` and `index.json` feed
    the results site.
 
@@ -93,8 +99,13 @@ labrador repo. The server depends only on this:
   lines. Builds from before `--auto-qa` ignore unknown arguments and just open
   their window, so no `progress.log` within 120 s is recorded as "this build
   doesn't support --auto-qa" and the app is stopped
-- `<out_dir>/report.json`, `schema_version: 1`: `suite`, `app`, `platform`,
-  `started_at`, `finished_at`, `result` (`pass|fail`), `counts`, `tests[]`
+- `<out_dir>/report.json`: `suite`, `app`, `platform`, `started_at`,
+  `finished_at`, `result` (`pass|fail`), `counts`, `tests[]`. Schema 1
+  (released builds up to 4d60d71) writes it once at the end. Schema 2 rewrites
+  it after every test and adds `complete` (false until the run ends); the
+  server pulls the output directory every 30 s, so a VM that dies keeps what
+  was recorded. Both stay supported, because old releases can be re-tested.
+  The rest of the schema: `tests[]`
   (`id, group, title, status, duration_s, message, measurements[], artifacts[]`)
   and `screenshots[]` (`id, path, caption, expect`), paths relative to `<out_dir>`
 - it never touches the user's real settings, never calibrates, and leaves the
@@ -155,6 +166,12 @@ labrador repo. The server depends only on this:
   and handed over with `qa vm build windows --iso <file>`. Don't try to work
   around that refusal. The generic KMS client key in `autounattend.xml` only
   selects the Pro edition. TPM, Secure Boot and RAM checks are bypassed.
+- The build boots a clone of the ISO whose UEFI El Torito entry points at
+  `efisys_noprompt.bin` (`noprompt_iso`), because "Press any key to boot from
+  CD or DVD" is a race a VM loses. Disks boot before CDs (`bootindex`), so the
+  no-prompt CD can't restart Setup once Windows has written its boot files.
+- Windows runs as `-cpu Skylake-Client-noTSX-IBRS`, not `-cpu host`: with
+  `host` under HVF, Setup reset mid-copy (and UTM users report bugchecks).
 - Windows GUI work runs inside the auto-logged-on desktop through two
   scheduled tasks (`QA-User`, non-elevated, for `--auto-qa`; `QA-Elevated` for
   the installer), because processes started over ssh have no visible desktop.
@@ -182,6 +199,8 @@ labrador repo. The server depends only on this:
   legacy. Transports: iso6 (Windows/Linux default), iso1, bulk (macOS default).
 
 ### Services on the tester
+- One VM at a time: runs, image builds and `qa vm shell` all hold
+  `state/vm.lock` (8 GB of RAM, 4 GB per guest).
 - `com.espotek.qa.poll` (launchd, admin account, every 15 min): `qa poll`
 - `com.espotek.qa.web` (account `qaweb`): the results site on 127.0.0.1:8890
 - `com.espotek.qa.tunnel` (account `qaweb`): cloudflared tunnel

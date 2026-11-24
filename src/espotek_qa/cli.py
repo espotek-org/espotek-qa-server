@@ -62,7 +62,7 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
         if not (d / src.name).exists():
             log(f"copying {src.name} into {d}")
             shutil.copyfile(src, d / src.name)
-    from .runner import flock
+    from .locks import flock
 
     with flock(PATHS.vm_lock, "VM"):
         platform(args.platform).build_base(load_config(), force=args.force)
@@ -72,7 +72,7 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
 def cmd_vm_shell(args: argparse.Namespace) -> int:
     """Open a fresh session for a platform (board attached) and ssh in; it is discarded on exit."""
     from .platforms.registry import platform
-    from .runner import flock
+    from .locks import flock
 
     cfg = load_config()
     p = platform(args.platform)
@@ -81,7 +81,7 @@ def cmd_vm_shell(args: argparse.Namespace) -> int:
         shutil.rmtree(work)
     logs = PATHS.home / "work" / f"shell-{p.name}-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    with flock(PATHS.vm_lock, "VM"), flock(cfg.board_lock, "board"), p.session(cfg, work, logs) as sess:
+    with flock(cfg.board_lock, "board"), p.session(cfg, work, logs) as sess:
         argv = sess.guest.ssh_argv(args.command) if args.command else sess.guest.interactive_argv()
         return subprocess.run(argv).returncode
 

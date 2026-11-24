@@ -58,8 +58,13 @@ class Paths:
 
     @property
     def vm_lock(self) -> Path:
-        """Held by every run, image build and shell: the host has RAM for one VM at a time."""
+        """Held while a VM exists (run session, image build, shell): RAM for one VM at a time."""
         return self.state / "vm.lock"
+
+    @property
+    def run_lock(self) -> Path:
+        """One QA run at a time."""
+        return self.state / "run.lock"
 
 
 PATHS = Paths(QA_HOME)
