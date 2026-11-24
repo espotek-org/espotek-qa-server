@@ -37,6 +37,7 @@ RESET = (
 
 class MacPlatform:
     name = "macos"
+    command_timeout_s = 60.0
     has_image = False  # a golden VM image built by `qa vm build`
     ssh_port = 22
     boot_timeout_s = 30.0
@@ -56,7 +57,7 @@ class MacPlatform:
     def file_exists_cmd(self, path: str) -> str:
         return f"test -f {shlex.quote(path)}"
 
-    def build_base(self, cfg: Config, *, force: bool) -> None:
+    def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None:
         raise NotImplementedError("macOS runs natively in the qamac account, which bootstrap.sh sets up; "
                                   "there is no image to build")
 

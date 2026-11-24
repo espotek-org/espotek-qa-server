@@ -65,7 +65,7 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
     from .locks import flock
 
     with flock(PATHS.vm_lock, "VM"):
-        platform(args.platform).build_base(load_config(), force=args.force)
+        platform(args.platform).build_base(load_config(), force=args.force, resume=args.resume)
     return 0
 
 
@@ -119,6 +119,8 @@ def main() -> None:
     p.add_argument("platform")
     p.add_argument("--force", action="store_true", help="rebuild even if it exists")
     p.add_argument("--iso", help="windows only: the Windows 11 ISO downloaded from Microsoft's page")
+    p.add_argument("--resume", action="store_true",
+                   help="windows only: Windows is already installed on the building disk; boot it and provision")
     p.set_defaults(fn=cmd_vm_build)
     p = vm.add_parser("shell", help="open a throwaway session with the board attached and ssh in")
     p.add_argument("platform")

@@ -57,6 +57,7 @@ def _seed_iso(dest: Path) -> None:
 
 class LinuxPlatform:
     name = "linux"
+    command_timeout_s = 60.0
     has_image = True  # a golden VM image built by `qa vm build`
     ssh_port = 2222
     boot_timeout_s = 300.0
@@ -86,7 +87,9 @@ class LinuxPlatform:
     def run_spec(self, cfg: Config, disk: Path, efivars: Path) -> VmSpec:
         return self._spec("qa-linux", disk, efivars, extra=[], usb=True)
 
-    def build_base(self, cfg: Config, *, force: bool) -> None:
+    def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None:
+        if resume:
+            raise ValueError("linux builds take minutes; there is nothing to resume, just rebuild")
         d = PATHS.vm_dir(self.name)
         base = d / "base.qcow2"
         if base.exists() and not force:

@@ -29,6 +29,9 @@ STAGE = "qa-run"
 HOME = r"C:\Users\qa"
 APP_DIR = r"C:\Program Files\EspoTek Labrador"
 DISK_SIZE = "80G"
+# Every ssh command starts a PowerShell; on this guest (two host cores, no Hyper-V
+# enlightenments under HVF) even `echo` has taken 30-100 s while Windows was busy.
+SLOW = 300
 
 OPENSSH_MSI = ("https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/"
                "OpenSSH-Win64-v10.0.0.0.msi",
@@ -159,6 +162,7 @@ def mesa_dlls() -> Path:
 
 class WindowsPlatform:
     name = "windows"
+    command_timeout_s = SLOW
     has_image = True  # a golden VM image built by `qa vm build`
     ssh_port = 2223
     boot_timeout_s = 600.0
@@ -205,11 +209,19 @@ class WindowsPlatform:
             f"[IO.File]::WriteAllText({ps_quote(job_file)}, "
             f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))); "
             f"Start-ScheduledTask -TaskName {task}",
-            timeout=60,
+            timeout=SLOW,
         )
 
     def job_exit_code_or_none(self, guest: Guest, exit_file: str) -> int | None:
-        r = guest.run(f"if (Test-Path {ps_quote(exit_file)}) {{ Get-Content {ps_quote(exit_file)} }}", timeout=60)
+        """The job's exit code, or None while it runs (or while the guest is too busy to say:
+        every ssh command starts a PowerShell, which can take minutes on a freshly
+        installed Windows sharing two host cores; the caller's deadline still applies)."""
+        try:
+            r = guest.run(f"if (Test-Path {ps_quote(exit_file)}) {{ Get-Content {ps_quote(exit_file)} }}",
+                          timeout=SLOW)
+        except subprocess.TimeoutExpired:
+            log(f"windows: guest too busy to answer a status poll in {SLOW} s; polling again")
+            return None
         text = r.stdout.strip()
         return int(text) if text else None
 
@@ -240,10 +252,13 @@ class WindowsPlatform:
 
     def last_line(self, guest: Guest, path: str) -> str:
         p = ps_quote(path)
-        return guest.run(f"if (Test-Path {p}) {{ Get-Content -Tail 1 {p} }}", timeout=60).stdout.strip()
+        try:
+            return guest.run(f"if (Test-Path {p}) {{ Get-Content -Tail 1 {p} }}", timeout=SLOW).stdout.strip()
+        except subprocess.TimeoutExpired:  # busy guest, as in job_exit_code_or_none
+            return ""
 
     def stop_auto_qa(self, guest: Guest) -> None:
-        guest.run("Get-Process labrador -ErrorAction Ignore | Stop-Process -Force", timeout=60, check=False)
+        guest.run("Get-Process labrador -ErrorAction Ignore | Stop-Process -Force", timeout=SLOW, check=False)
 
     # --- golden image ----------------------------------------------------------------
 
@@ -262,38 +277,49 @@ class WindowsPlatform:
             subprocess.run(["hdiutil", "makehybrid", "-quiet", "-o", str(dest), "-iso", "-joliet",
                             "-default-volume-name", "QACONFIG", str(t)], check=True)
 
-    def build_base(self, cfg: Config, *, force: bool) -> None:
+    def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None:
+        """Install Windows unattended into a new golden image and provision it. With resume,
+        the install is already on base.building.qcow2 (an earlier build stopped after it):
+        boot that disk and carry on from waiting for sshd."""
         d = PATHS.vm_dir(self.name)
         base = d / "base.qcow2"
         if base.exists() and not force:
             raise FileExistsError(f"{base} exists; pass --force to rebuild it")
         d.mkdir(parents=True, exist_ok=True)
         workdir = d / "build"
-        if workdir.exists():
-            shutil.rmtree(workdir)
-        workdir.mkdir()
-
-        iso, iso_sha = windows_iso()
-        boot_iso = noprompt_iso(iso, iso_sha)
-        mesa = mesa_dlls()
-        config_iso = workdir / "config.iso"
-        self._config_iso(cfg, config_iso)
         building = d / "base.building.qcow2"
-        subprocess.run([str(cfg.qemu_prefix / "bin" / "qemu-img"), "create", "-q", "-f", "qcow2",
-                        str(building), DISK_SIZE], check=True)
         efivars = d / "efivars.building.fd"
-        fresh_efivars(cfg, efivars)
+        config_iso = workdir / "config.iso"
+        iso, iso_sha = windows_iso()
+        mesa = mesa_dlls()
+        if resume:
+            for f in (building, efivars, config_iso):
+                if not f.exists():
+                    raise FileNotFoundError(f"--resume needs {f} from an earlier build")
+            cds = [config_iso]
+        else:
+            if workdir.exists():
+                shutil.rmtree(workdir)
+            workdir.mkdir()
+            boot_iso = noprompt_iso(iso, iso_sha)
+            self._config_iso(cfg, config_iso)
+            subprocess.run([str(cfg.qemu_prefix / "bin" / "qemu-img"), "create", "-q", "-f", "qcow2",
+                            str(building), DISK_SIZE], check=True)
+            fresh_efivars(cfg, efivars)
+            cds = [boot_iso, config_iso]
 
-        vm = Vm(cfg, self._spec("qa-windows-build", building, efivars, extra=[boot_iso, config_iso], usb=False,
-                                vnc=1), workdir)
+        vm = Vm(cfg, self._spec("qa-windows-build", building, efivars, extra=cds, usb=False, vnc=1), workdir)
         g = self.guest()
         vm.start()
         try:
-            log("windows: VNC on 127.0.0.1:5901 to watch the install")
-            log("windows: unattended install running (expect 30-90 minutes on this hardware)")
+            log("windows: VNC on 127.0.0.1:5901 to watch")
+            if resume:
+                log("windows: resuming: booting the installed disk and waiting for sshd")
+            else:
+                log("windows: unattended install running (about 90 minutes on a dual-core Air)")
             self._watch_install(vm, g, workdir)
             log("windows: ssh up; provisioning")
-            g.run(r"New-Item -ItemType Directory -Force C:\qa\mesa | Out-Null", timeout=60)
+            g.run(r"New-Item -ItemType Directory -Force C:\qa\mesa | Out-Null", timeout=SLOW)
             g.put(GUEST_FILES / "provision.ps1", "/C:/qa/provision.ps1")
             g.put(GUEST_FILES / "qa-job.ps1", "/C:/qa/qa-job.ps1")
             for dll in MESA_DLLS:
@@ -303,9 +329,10 @@ class WindowsPlatform:
                       timeout=3600, check=False, log_to=workdir / "provision.log")
             if r.returncode != 0 or "provisioned" not in r.stdout:
                 raise RuntimeError(f"windows: provisioning failed (exit {r.returncode}); see {workdir / 'provision.log'}")
+            self._settle(g)
             self._verify_desktop_jobs(g, vm, workdir)
             log("windows: shutting down the golden image")
-            g.run("Stop-Computer -Force", timeout=60, check=False)
+            g.run("Stop-Computer -Force", timeout=SLOW, check=False)
             if not vm.wait_exit(300):
                 raise TimeoutError("windows: guest did not power off after Stop-Computer")
         finally:
@@ -340,8 +367,7 @@ class WindowsPlatform:
                 last_hash = digest
             if elapsed - last_probe >= 30:
                 last_probe = elapsed
-                probe = subprocess.run(g.ssh_argv("echo ok"), capture_output=True, text=True, timeout=60)
-                if probe.returncode == 0:
+                if g.responds():
                     log(f"windows: ssh up after {elapsed / 60:.0f} min")
                     return
             if elapsed - last_log >= 60:
@@ -351,13 +377,31 @@ class WindowsPlatform:
                 raise TimeoutError("windows: no ssh 3 h into the install")
             time.sleep(5)
 
+    def _settle(self, g: Guest) -> None:
+        """Let a just-installed Windows finish its post-install work (Defender's first scans,
+        .NET compilation, app updates) in the golden image, so every run starts from the
+        settled state instead of repeating it: wait until a trivial command answers in under
+        10 s three times running."""
+        t0 = time.monotonic()
+        quiet = 0
+        while quiet < 3:
+            start = time.monotonic()
+            ok = g.responds()
+            took = time.monotonic() - start
+            quiet = quiet + 1 if ok and took < 10 else 0
+            elapsed = time.monotonic() - t0
+            log(f"windows: settling, {elapsed / 60:.0f} min: echo took {took:.0f}s ({quiet}/3 quick in a row)")
+            if elapsed > 90 * 60:
+                raise TimeoutError("windows: still busy 90 min after provisioning")
+            time.sleep(20)
+
     def _verify_desktop_jobs(self, g: Guest, vm: Vm, workdir: Path) -> None:
         """Both scheduled tasks must run a program inside the desktop session."""
-        g.run(self.mkdir_stage_cmd(), timeout=60)
+        g.run(self.mkdir_stage_cmd(), timeout=SLOW)
         for task in ("QA-User", "QA-Elevated"):
             out = self.abs_path(f"{task}.txt")
-            code = self.run_job(g, task, [r"C:\Windows\System32\whoami.exe", "/groups"], out, timeout=300)
-            text = g.run(f"Get-Content {ps_quote(out)}", timeout=60).stdout
+            code = self.run_job(g, task, [r"C:\Windows\System32\whoami.exe", "/groups"], out, timeout=900)
+            text = g.run(f"Get-Content {ps_quote(out)}", timeout=SLOW).stdout
             (workdir / f"{task}.txt").write_text(text)
             if code != 0:
                 raise RuntimeError(f"windows: {task} job exited {code}: {text[-500:]}")
@@ -374,7 +418,7 @@ def _device_status(guest: Guest) -> str:
         "Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'USB\\VID_03EB*' | "
         "ForEach-Object { '{0} | {1} | {2} | {3}' -f $_.InstanceId, $_.Status, $_.FriendlyName, "
         "(Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Service).Data }",
-        timeout=120, check=False).stdout.strip()
+        timeout=SLOW, check=False).stdout.strip()
 
 
 class WindowsTarget:
@@ -399,13 +443,13 @@ class WindowsTarget:
         checks.require("installer_exit", "Installer finishes silently with exit code 0", code == 0, f"exit code {code}",
                        [{"path": "logs/inno-install.log", "kind": "log", "caption": "Inno Setup log"}])
         for f in ("labrador.exe", "labrador-cli.exe", r"assets\firmware\labrafirm_000C_03.hex"):
-            r = guest.run(p.file_exists_cmd(win_join(APP_DIR, f)), timeout=60, check=False)
+            r = guest.run(p.file_exists_cmd(win_join(APP_DIR, f)), timeout=SLOW, check=False)
             checks.require(f"file.{f.replace(chr(92), '.')}", f"{f} installed", r.returncode == 0)
-        drivers = guest.run("pnputil /enum-drivers", timeout=120, log_to=log_to).stdout.lower()
+        drivers = guest.run("pnputil /enum-drivers", timeout=SLOW, log_to=log_to).stdout.lower()
         for inf in ("labrador.inf", "atxmega32a4u.inf", "usbgobindar_dummy_device.inf"):
             checks.record(f"driver_store.{inf}", f"Driver package {inf} staged in the driver store", inf in drivers)
         # Give PnP a moment to bind the newly staged driver to the attached board.
-        deadline = time.monotonic() + 90
+        deadline = time.monotonic() + 600
         while True:
             after = _device_status(guest)
             bound = any("BA94" in line.upper() and "| OK |" in line for line in after.splitlines())
@@ -414,13 +458,13 @@ class WindowsTarget:
             time.sleep(5)
         checks.record("driver_bound", "Board (03eb:ba94) bound to a working driver after install", bound, after)
         r = guest.run(r"Test-Path 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\EspoTek Labrador Unified App (Beta)'",
-                      timeout=60)
+                      timeout=SLOW)
         checks.record("start_menu", "Start menu group created", r.stdout.strip() == "True")
         for dll in MESA_DLLS:
-            guest.run(f"Copy-Item {ps_quote(win_join(r'C:\qa\mesa', dll))} {ps_quote(win_join(APP_DIR, dll))}", timeout=60)
+            guest.run(f"Copy-Item {ps_quote(win_join(r'C:\qa\mesa', dll))} {ps_quote(win_join(APP_DIR, dll))}", timeout=SLOW)
         checks.record("env.software_gl", "Test environment: Mesa llvmpipe opengl32.dll placed next to labrador.exe "
                       "(the VM has no GPU driver; real installs use the system's GL)", True)
         cli = win_join(APP_DIR, "labrador-cli.exe")
-        r = guest.run(f"& {ps_quote(cli)} --help; exit $LASTEXITCODE", timeout=60, check=False, log_to=log_to)
+        r = guest.run(f"& {ps_quote(cli)} --help; exit $LASTEXITCODE", timeout=SLOW, check=False, log_to=log_to)
         checks.require("cli_runs", "labrador-cli.exe --help runs", r.returncode == 0, r.stderr.strip()[-300:])
         return Installed(labrador=win_join(APP_DIR, "labrador.exe"), labrador_cli=cli)

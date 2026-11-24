@@ -50,7 +50,10 @@ multi-edition ISO for x64, English) and run:
 qa vm build windows --iso ~/Downloads/<the Windows 11 .iso>
 ```
 
-The unattended install takes 30 to 90 minutes. Windows runs unactivated.
+The build boots a patched clone of the ISO that skips "Press any key to boot
+from CD or DVD", installs unattended (about 90 minutes on a dual-core Air),
+then provisions OpenSSH, the desktop-session job runner and Mesa's software
+OpenGL. Windows runs unactivated.
 
 ### The Cloudflare tunnel
 

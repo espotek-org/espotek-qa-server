@@ -59,21 +59,30 @@ class Guest:
             check=True, timeout=timeout,
         )
 
+    def responds(self) -> bool:
+        """Whether sshd in the guest answers. QEMU's user-mode port forward accepts the TCP
+        connection on the host even when nothing listens in the guest, so ssh's own connect
+        timeout doesn't fire and a dead guest port shows up as a hang, which counts as no."""
+        try:
+            proc = subprocess.run(self.ssh_argv("echo ok"), capture_output=True, text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            return False
+        return proc.returncode == 0 and "ok" in proc.stdout
+
     def wait_ssh(self, timeout: float, *, alive=None) -> None:
-        """Poll until `ssh true` works. `alive()` lets the caller abort if the VM died."""
+        """Poll until the guest's sshd answers. `alive()` lets the caller abort if the VM died."""
         deadline = time.monotonic() + timeout
         start = time.monotonic()
         last_report = 0.0
         while True:
-            proc = subprocess.run(self.ssh_argv("echo ok"), capture_output=True, text=True, timeout=60)
-            if proc.returncode == 0 and "ok" in proc.stdout:
+            if self.responds():
                 log(f"{self.name}: ssh up after {time.monotonic() - start:.0f}s")
                 return
             if alive is not None and not alive():
                 raise RuntimeError(f"{self.name}: VM exited while waiting for ssh")
             now = time.monotonic()
             if now > deadline:
-                raise TimeoutError(f"{self.name}: no ssh after {timeout:.0f}s ({proc.stderr.strip()[-300:]})")
+                raise TimeoutError(f"{self.name}: no ssh after {timeout:.0f}s")
             if now - last_report > 30:
                 log(f"{self.name}: waiting for ssh ({now - start:.0f}s)")
                 last_report = now

@@ -25,8 +25,9 @@ class Platform(Protocol):
     has_image: bool  # True: a golden VM image; False: runs natively on the host
     ssh_port: int
     boot_timeout_s: float
+    command_timeout_s: float  # for quick guest commands
 
-    def build_base(self, cfg: Config, *, force: bool) -> None: ...
+    def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None: ...
 
     def session(self, cfg: Config, work: Path, logs: Path) -> AbstractContextManager[Session]:
         """A fresh environment for one target (a throwaway VM, or a reset host account)."""

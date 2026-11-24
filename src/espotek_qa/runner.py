@@ -31,8 +31,9 @@ from .session import Session
 
 AUTO_QA_TIMEOUT_S = 2 * 3600
 # A build that predates --auto-qa ignores the flag and just opens its window,
-# so no progress.log by then means the build doesn't support it.
-AUTO_QA_STARTUP_S = 120
+# so no progress.log within this long (scaled for slow guests, whose every poll
+# can take minutes) means the build doesn't support it.
+AUTO_QA_STARTUP_MIN_S = 120
 POLL_S = 10
 SCREEN_EVERY_S = 20
 # The guest's output is pulled while --auto-qa runs (its report.json is rewritten after
@@ -184,7 +185,7 @@ class Run:
             guest = sess.guest
             screens.take(sess, "session ready")
             stage = platform.stage_dir()
-            guest.run(platform.mkdir_stage_cmd(), timeout=60)
+            guest.run(platform.mkdir_stage_cmd(), timeout=platform.command_timeout_s)
             try:
                 installed = target.install(guest, asset, checks, logs / "install.log",
                                            lambda caption: screens.take(sess, caption))
@@ -199,17 +200,17 @@ class Run:
             outcome, exit_code = self._watch(target, sess, screens)
             screens.take(sess, f"--auto-qa {outcome}" + (f" (exit {exit_code})" if exit_code is not None else ""))
 
-            if guest.run(platform.file_exists_cmd(platform.abs_path("auto-qa.log")), timeout=60,
+            if guest.run(platform.file_exists_cmd(platform.abs_path("auto-qa.log")), timeout=platform.command_timeout_s,
                          check=False).returncode == 0:
                 guest.get(f"{stage}/auto-qa.log", logs / "auto-qa.log")
             if guest.run(platform.file_exists_cmd(platform.abs_path("out", "progress.log")),
-                         timeout=60, check=False).returncode == 0:
+                         timeout=platform.command_timeout_s, check=False).returncode == 0:
                 pull_output(guest, platform, tdir)
             have_report = (tdir / "auto-qa" / "report.json").exists()
 
         if outcome == "never started":
-            problem = (f"this build doesn't support --auto-qa: it wrote no progress.log within "
-                       f"{AUTO_QA_STARTUP_S}s (builds before --auto-qa ignore the flag and just open their window)")
+            problem = ("this build doesn't support --auto-qa: it wrote no progress.log in time "
+                       "(builds before --auto-qa ignore the flag and just open their window)")
         elif outcome == "timed out":
             problem = f"--auto-qa did not finish within {AUTO_QA_TIMEOUT_S / 3600:.0f} h"
         elif not have_report:
@@ -227,6 +228,7 @@ class Run:
         platform = target.platform
         guest = sess.guest
         progress = platform.abs_path("out", "progress.log")
+        startup_s = max(AUTO_QA_STARTUP_MIN_S, 2 * platform.command_timeout_s)
         t0 = time.monotonic()
         last_pull = 0.0
         last_screen = 0.0
@@ -253,8 +255,8 @@ class Run:
             if now - last_screen >= SCREEN_EVERY_S:
                 screens.take(sess, tail[:200])
                 last_screen = now
-            if not started and now - t0 > AUTO_QA_STARTUP_S:
-                log(f"{target.id}: no progress.log after {AUTO_QA_STARTUP_S}s; this build lacks --auto-qa")
+            if not started and now - t0 > startup_s:
+                log(f"{target.id}: no progress.log after {startup_s:.0f}s; this build lacks --auto-qa")
                 screens.take(sess, "no --auto-qa progress; stopping the app")
                 platform.stop_auto_qa(guest)
                 return "never started", None
