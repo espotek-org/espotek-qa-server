@@ -12,9 +12,12 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import subprocess
+import tempfile
 import time
 import traceback
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -32,6 +35,17 @@ AUTO_QA_TIMEOUT_S = 2 * 3600
 AUTO_QA_STARTUP_S = 120
 POLL_S = 10
 SCREEN_EVERY_S = 20
+# The release's own macOS labrador-cli, run natively on the host, puts the board on the
+# release's firmware before a run and checks it after every target.
+MAC_DMG = "Labrador-for-macOS.dmg"
+
+
+@dataclass
+class Outcome:
+    auto_qa_report: dict | None
+    exit_code: int | None
+    problem: str | None  # why --auto-qa produced no usable report
+    install_failed: str | None = None
 
 
 def now_iso() -> str:
@@ -85,7 +99,6 @@ class Run:
             "started_at": now_iso(),
             "finished_at": None,
             "release": release.to_json(),
-            "host": os.uname().nodename,
             "targets": [
                 {"id": t.id, "platform": t.platform.name, "asset": t.asset_name, "status": "pending",
                  "result": None, "counts": None, "message": "", "started_at": None, "finished_at": None,
@@ -105,6 +118,15 @@ class Run:
     def execute(self) -> bool:
         log(f"run {self.id}: release {self.release.tag} @ {self.release.commit[:12]}, "
             f"targets {[t.id for t in self.targets]}")
+        ok, _, out = self.host_update_firmware()
+        if not ok:
+            message = f"the board couldn't be put on this release's firmware before the run: {out[-300:]}"
+            log(f"run {self.id}: {message}")
+            for entry in self.summary["targets"]:
+                entry.update(status="done", result="error", message=message, finished_at=now_iso())
+            self.summary.update(status="done", result="fail", finished_at=now_iso())
+            self.save()
+            return False
         for i, target in enumerate(self.targets, 1):
             entry = self._entry(target)
             entry["status"] = "running"
@@ -120,21 +142,56 @@ class Run:
         log(f"run {self.id}: {self.summary['result'].upper()}")
         return ok
 
+    def host_update_firmware(self) -> tuple[bool, bool, str]:
+        """Run the release's macOS `labrador-cli update-firmware` on the host. Returns
+        (succeeded, the board was already current, output)."""
+        dmg = fetch_asset(self.release, MAC_DMG)
+        with flock(self.cfg.board_lock, "board"), tempfile.TemporaryDirectory() as tmp:
+            mnt = Path(tmp) / "mnt"
+            mnt.mkdir()
+            subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(mnt), str(dmg)],
+                           check=True)
+            try:
+                r = subprocess.run([str(mnt / "Labrador.app" / "Contents" / "MacOS" / "labrador-cli"), "update-firmware"],
+                                   capture_output=True, text=True, timeout=600)
+            finally:
+                subprocess.run(["hdiutil", "detach", "-quiet", str(mnt)], check=True)
+        out = (r.stdout + r.stderr).strip()
+        log(f"board firmware: {out.splitlines()[-1] if out else '(no output)'} (exit {r.returncode})")
+        return r.returncode == 0, "already current" in out, out
+
     def _run_target(self, target: Target) -> tuple[str, dict | None, str]:
         tdir = self.dir / target.id
         (tdir / "logs").mkdir(parents=True)
         checks = Checks("install")
         try:
-            return self._run_target_in_session(target, tdir, checks)
+            outcome = self._run_target_in_session(target, tdir, checks)
         except Exception as e:  # this target broke: record it in its report and carry on with the next target
             message = f"{type(e).__name__}: {e}"
             (tdir / "logs" / "error.txt").write_text(traceback.format_exc())
             log(f"{target.id}: ERROR {message}")
-            report = write_target_report(tdir, target, checks, auto_qa_report=None,
-                                         problem=f"the run broke before --auto-qa finished: {message}")
-            return "error", report["counts"], message
+            outcome = Outcome(None, None, f"the run broke before --auto-qa finished: {message}")
 
-    def _run_target_in_session(self, target: Target, tdir: Path, checks: Checks) -> tuple[str, dict | None, str]:
+        # A target must leave the board as it found it: a crash mid-flash (QEMU aborts when
+        # the board re-enumerates) would otherwise poison every target after it.
+        board = Checks("board")
+        ok, current, out = self.host_update_firmware()
+        board.record("firmware_after", "The board is still on this release's firmware after the target", ok and current,
+                     "" if current else f"it wasn't, so it was reflashed before the next target: {out[-400:]}")
+
+        report = write_target_report(tdir, target, [checks, board], auto_qa_report=outcome.auto_qa_report,
+                                     problem=outcome.problem)
+        if outcome.install_failed is not None:
+            return "fail", report["counts"], outcome.install_failed
+        if outcome.problem is not None:
+            return "error", report["counts"], outcome.problem
+        assert outcome.auto_qa_report is not None
+        if (outcome.auto_qa_report["result"] == "pass") != (outcome.exit_code == 0):
+            return "error", report["counts"], (f"--auto-qa exit code {outcome.exit_code} disagrees with its "
+                                               f"report.json result {outcome.auto_qa_report['result']!r}")
+        return report["result"], report["counts"], ""
+
+    def _run_target_in_session(self, target: Target, tdir: Path, checks: Checks) -> Outcome:
         platform = target.platform
         logs = tdir / "logs"
         asset = fetch_asset(self.release, target.asset_name)
@@ -150,8 +207,7 @@ class Run:
                                            lambda caption: screens.take(sess, caption))
             except InstallFailed as e:
                 screens.take(sess, "install failed")
-                write_target_report(tdir, target, checks, auto_qa_report=None, problem=f"--auto-qa not run: {e}")
-                return "fail", counts_of(checks.items), str(e)
+                return Outcome(None, None, f"--auto-qa not run: {e}", install_failed=str(e))
             screens.take(sess, "installed")
 
             argv = [installed.labrador, "--auto-qa", platform.abs_path("out")]
@@ -160,13 +216,11 @@ class Run:
             outcome, exit_code = self._watch(target, sess, screens)
             screens.take(sess, f"--auto-qa {outcome}" + (f" (exit {exit_code})" if exit_code is not None else ""))
 
-            for name in ("auto-qa.log",):
-                if guest.run(platform.file_exists_cmd(platform.abs_path(name)), timeout=60,
-                             check=False).returncode == 0:
-                    guest.get(f"{stage}/{name}", logs / name)
-            have_out = guest.run(platform.file_exists_cmd(platform.abs_path("out", "progress.log")),
-                                 timeout=60, check=False).returncode == 0
-            if have_out:
+            if guest.run(platform.file_exists_cmd(platform.abs_path("auto-qa.log")), timeout=60,
+                         check=False).returncode == 0:
+                guest.get(f"{stage}/auto-qa.log", logs / "auto-qa.log")
+            if guest.run(platform.file_exists_cmd(platform.abs_path("out", "progress.log")),
+                         timeout=60, check=False).returncode == 0:
                 guest.get(f"{stage}/out", tdir / "auto-qa")
             have_report = (tdir / "auto-qa" / "report.json").exists()
 
@@ -179,15 +233,8 @@ class Run:
             problem = f"--auto-qa exited {exit_code} without writing report.json"
         else:
             problem = None
-        auto_qa_report = json.loads((tdir / "auto-qa" / "report.json").read_text()) if have_report else None
-        report = write_target_report(tdir, target, checks, auto_qa_report=auto_qa_report, problem=problem)
-        if problem is not None:
-            return "error", report["counts"], problem
-        assert auto_qa_report is not None
-        if (auto_qa_report["result"] == "pass") != (exit_code == 0):
-            return "error", report["counts"], (f"--auto-qa exit code {exit_code} disagrees with its report.json "
-                                               f"result {auto_qa_report['result']!r}")
-        return report["result"], report["counts"], ""
+        report = json.loads((tdir / "auto-qa" / "report.json").read_text()) if have_report else None
+        return Outcome(report, exit_code, problem)
 
     def _watch(self, target: Target, sess: Session, screens: "Screens") -> tuple[str, int | None]:
         """Follow --auto-qa until it exits. Returns ("exited", code), ("never started", None)
@@ -195,6 +242,7 @@ class Run:
         platform = target.platform
         guest = sess.guest
         progress = platform.abs_path("out", "progress.log")
+        live_log = self.dir / target.id / "logs" / "progress.log"
         t0 = time.monotonic()
         last_screen = 0.0
         last_tail = ""
@@ -212,6 +260,8 @@ class Run:
                 if tail != last_tail:
                     log(f"{target.id}: {tail[:200]}")
                     last_tail = tail
+                    # Keep a copy outside the guest: if the VM dies, its disk (and this log) goes too.
+                    guest.get(f"{platform.stage_dir()}/out/progress.log", live_log)
             now = time.monotonic()
             if now - last_screen >= SCREEN_EVERY_S:
                 screens.take(sess, tail[:200])
@@ -235,10 +285,10 @@ def counts_of(tests: list[dict]) -> dict:
     return counts
 
 
-def write_target_report(tdir: Path, target: Target, checks: Checks, *, auto_qa_report: dict | None,
+def write_target_report(tdir: Path, target: Target, checks: list[Checks], *, auto_qa_report: dict | None,
                         problem: str | None) -> dict:
-    """Merge the server's install checks and the app's --auto-qa report into <target>/report.json."""
-    tests = list(checks.items)
+    """Merge the server's checks and the app's --auto-qa report into <target>/report.json."""
+    tests = [item for group in checks for item in group.items]
     screenshots: list[dict] = []
     if auto_qa_report is not None:
         if auto_qa_report["schema_version"] != 1:
@@ -252,7 +302,7 @@ def write_target_report(tdir: Path, target: Target, checks: Checks, *, auto_qa_r
         tests.append({"id": "auto_qa.run", "group": "auto_qa", "title": "labrador --auto-qa ran to completion",
                       "status": "error", "duration_s": 0, "message": problem, "measurements": [],
                       "artifacts": [{"path": "logs/auto-qa.log", "kind": "log", "caption": "app stdout/stderr"},
-                                    {"path": "auto-qa/progress.log", "kind": "log", "caption": "--auto-qa progress"}]})
+                                    {"path": "logs/progress.log", "kind": "log", "caption": "--auto-qa progress"}]})
     counts = counts_of(tests)
     report = {
         "schema_version": 1,
@@ -292,7 +342,7 @@ class Screens:
 
 def run_release(cfg: Config, release: Release, *, target_ids: list[str] | None) -> Run:
     targets = targets_for(cfg, target_ids)
-    with flock(PATHS.run_lock, "run"):
+    with flock(PATHS.vm_lock, "VM"):
         run = Run(cfg, release, targets)
         run.execute()
         return run

@@ -46,21 +46,26 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
     from .platforms.registry import platform
 
     if args.iso:
+        from .platforms.windows import windows_iso_dir
+
         if args.platform != "windows":
             raise SystemExit("--iso is only for windows")
-        images = PATHS.cache / "images"
-        images.mkdir(parents=True, exist_ok=True)
         src = Path(args.iso).resolve()
-        if not src.name.startswith("Win11") or src.suffix != ".iso":
-            raise SystemExit(f"{src.name}: expected Microsoft's Win11*.iso")
-        for old in images.glob("Win11*.iso"):
+        if src.suffix != ".iso":
+            raise SystemExit(f"{src.name}: expected Microsoft's Windows 11 .iso")
+        d = windows_iso_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        for old in d.glob("*.iso"):
             if old.name != src.name:
                 log(f"removing the previous ISO {old.name}")
                 old.unlink()
-        if not (images / src.name).exists():
-            log(f"copying {src.name} into {images}")
-            shutil.copyfile(src, images / src.name)
-    platform(args.platform).build_base(load_config(), force=args.force)
+        if not (d / src.name).exists():
+            log(f"copying {src.name} into {d}")
+            shutil.copyfile(src, d / src.name)
+    from .runner import flock
+
+    with flock(PATHS.vm_lock, "VM"):
+        platform(args.platform).build_base(load_config(), force=args.force)
     return 0
 
 
@@ -76,7 +81,7 @@ def cmd_vm_shell(args: argparse.Namespace) -> int:
         shutil.rmtree(work)
     logs = PATHS.home / "work" / f"shell-{p.name}-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    with flock(cfg.board_lock, "board"), p.session(cfg, work, logs) as sess:
+    with flock(PATHS.vm_lock, "VM"), flock(cfg.board_lock, "board"), p.session(cfg, work, logs) as sess:
         argv = sess.guest.ssh_argv(args.command) if args.command else sess.guest.interactive_argv()
         return subprocess.run(argv).returncode
 
@@ -93,7 +98,7 @@ def cmd_platforms(args: argparse.Namespace) -> int:
 def cmd_web(args: argparse.Namespace) -> int:
     from .web.app import serve
 
-    serve(Path(args.env_file))
+    serve(Path(args.results_dir), args.port)
     return 0
 
 
@@ -113,7 +118,7 @@ def main() -> None:
     p = vm.add_parser("build", help="build a platform's golden image")
     p.add_argument("platform")
     p.add_argument("--force", action="store_true", help="rebuild even if it exists")
-    p.add_argument("--iso", help="windows only: the Win11 ISO downloaded from Microsoft's page")
+    p.add_argument("--iso", help="windows only: the Windows 11 ISO downloaded from Microsoft's page")
     p.set_defaults(fn=cmd_vm_build)
     p = vm.add_parser("shell", help="open a throwaway session with the board attached and ssh in")
     p.add_argument("platform")
@@ -125,7 +130,8 @@ def main() -> None:
     p.set_defaults(fn=cmd_platforms)
 
     p = sub.add_parser("web", help="serve the results site (runs as the qaweb account)")
-    p.add_argument("--env-file", required=True, help="KEY=VALUE file with the site's settings and secrets")
+    p.add_argument("--results-dir", required=True)
+    p.add_argument("--port", type=int, required=True, help="listens on 127.0.0.1 only; cloudflared fronts it")
     p.set_defaults(fn=cmd_web)
 
     args = ap.parse_args()

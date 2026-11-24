@@ -6,6 +6,7 @@ because programs started from an ssh session have no visible desktop."""
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -55,16 +56,89 @@ ISO_HELP = ("Download the Windows 11 x64 ISO (English) in a browser from "
             "`qa vm build windows --iso <file>`. Microsoft refuses automated ISO requests.")
 
 
+def windows_iso_dir() -> Path:
+    return PATHS.cache / "windows-iso"
+
+
 def windows_iso() -> tuple[Path, str]:
-    """The one Windows 11 ISO in the image cache, and its sha256. It is downloaded
-    by hand from Microsoft's page (HTTPS from Microsoft is the integrity check;
-    Microsoft publishes no machine-readable hash), so the hash is recorded."""
-    isos = sorted((PATHS.cache / "images").glob("Win11*.iso"))
+    """The one ISO in the Windows ISO directory (Microsoft's file names change, e.g.
+    Win11_25H2_English_x64.iso or Windows11_Client_x64_en-us_26300_9457.iso), and its
+    sha256. It is downloaded by hand from Microsoft's page (HTTPS from Microsoft is the
+    integrity check; Microsoft publishes no machine-readable hash), so the hash is recorded."""
+    isos = sorted(windows_iso_dir().glob("*.iso"))
     if len(isos) != 1:
-        raise FileNotFoundError(f"expected exactly one Win11*.iso in {PATHS.cache / 'images'}, found "
+        raise FileNotFoundError(f"expected exactly one .iso in {windows_iso_dir()}, found "
                                 f"{[i.name for i in isos]}. {ISO_HELP}")
     log(f"windows: hashing {isos[0].name}")
     return isos[0], sha256_file(isos[0])
+
+
+SECTOR = 2048
+
+
+def noprompt_iso(iso: Path, sha: str) -> Path:
+    """A clone of the ISO whose UEFI El Torito entry boots efisys_noprompt.bin (also on the
+    disc) instead of efisys.bin, so the firmware starts Setup without waiting for "Press any
+    key to boot from CD or DVD", a prompt a VM misses whenever its keypresses land early or
+    late. Windows ISOs keep their files only in UDF, so instead of re-mastering (which would
+    drop UDF) the clone has one 4-byte field changed: the EFI boot entry's load address."""
+    dest = PATHS.cache / "windows-noprompt" / f"{sha[:16]}.iso"
+    if dest.exists():
+        return dest
+    with tempfile.TemporaryDirectory() as tmp:
+        mnt = Path(tmp) / "mnt"
+        mnt.mkdir()
+        subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(mnt), str(iso)],
+                       check=True)
+        try:
+            image = (mnt / "efi" / "microsoft" / "boot" / "efisys_noprompt.bin").read_bytes()
+        finally:
+            subprocess.run(["hdiutil", "detach", "-quiet", str(mnt)], check=True)
+    with iso.open("rb") as f:
+        f.seek(17 * SECTOR)
+        brvd = f.read(SECTOR)
+        if brvd[1:6] != b"CD001" or brvd[7:30].rstrip(b"\0") != b"EL TORITO SPECIFICATION":
+            raise ValueError(f"{iso.name}: no El Torito boot record at sector 17")
+        catalog_lba = int.from_bytes(brvd[0x47:0x4B], "little")
+        f.seek(catalog_lba * SECTOR)
+        catalog = f.read(SECTOR)
+        # Entries are 32 bytes: validation, default (BIOS), then section headers (0x90/0x91)
+        # each followed by their section entries. Find the entry under the EFI (0xEF) header.
+        efi_entry = None
+        platform = None
+        for off in range(64, SECTOR, 32):
+            kind = catalog[off]
+            if kind in (0x90, 0x91):
+                platform = catalog[off + 1]
+            elif kind in (0x88, 0x00) and platform == 0xEF and catalog[off + 8:off + 12] != b"\0\0\0\0":
+                efi_entry = off
+                break
+        if efi_entry is None:
+            raise ValueError(f"{iso.name}: no UEFI entry in the El Torito catalog at LBA {catalog_lba}")
+        current = int.from_bytes(catalog[efi_entry + 8:efi_entry + 12], "little")
+        # The no-prompt image sits near the prompting one; scan outwards from there.
+        first = image[:SECTOR]
+        total = iso.stat().st_size // SECTOR
+        found = None
+        log(f"windows: looking for efisys_noprompt.bin in {iso.name} (UEFI image now at LBA {current})")
+        for lba in list(range(max(0, current - 4096), min(total, current + 65536))) + list(range(0, total)):
+            f.seek(lba * SECTOR)
+            if f.read(SECTOR) == first:
+                f.seek(lba * SECTOR)
+                if f.read(len(image)) == image:
+                    found = lba
+                    break
+    if found is None:
+        raise ValueError(f"{iso.name}: efisys_noprompt.bin's contents aren't stored contiguously in the image")
+    log(f"windows: efisys_noprompt.bin is at LBA {found}; patching a clone of the ISO")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    subprocess.run(["cp", "-c", str(iso), str(part)], check=True)  # APFS clone: no 9 GB copy
+    with part.open("r+b") as f:
+        f.seek(catalog_lba * SECTOR + efi_entry + 8)
+        f.write(found.to_bytes(4, "little"))
+    part.rename(dest)
+    return dest
 
 
 def mesa_dlls() -> Path:
@@ -107,8 +181,12 @@ class WindowsPlatform:
 
     def _spec(self, name: str, disk: Path, efivars: Path, *, extra: list[Path], usb: bool,
               vnc: int | None = None) -> VmSpec:
+        # A named model of the host's generation (Amber Lake: Skylake-class, no TSX) rather than
+        # `-cpu host`: Windows guests under HVF on Intel Macs are reported to bugcheck with
+        # `host` (utmapp/UTM#2368), and Setup reset mid-copy here with it.
         return VmSpec(name=name, disk=disk, efivars=efivars, ssh_port=self.ssh_port, nic="e1000e",
-                      disk_device="nvme", vga="std", extra_drives=extra, usb_passthrough=usb, vnc_display=vnc)
+                      disk_device="nvme", vga="std", extra_drives=extra, usb_passthrough=usb, vnc_display=vnc,
+                      cpu="Skylake-Client-noTSX-IBRS")
 
     def session(self, cfg: Config, work: Path, logs: Path):
         return vm_session(cfg, self, work, logs)
@@ -196,6 +274,7 @@ class WindowsPlatform:
         workdir.mkdir()
 
         iso, iso_sha = windows_iso()
+        boot_iso = noprompt_iso(iso, iso_sha)
         mesa = mesa_dlls()
         config_iso = workdir / "config.iso"
         self._config_iso(cfg, config_iso)
@@ -205,33 +284,15 @@ class WindowsPlatform:
         efivars = d / "efivars.building.fd"
         fresh_efivars(cfg, efivars)
 
-        vm = Vm(cfg, self._spec("qa-windows-build", building, efivars, extra=[iso, config_iso], usb=False, vnc=1),
-                workdir)
+        vm = Vm(cfg, self._spec("qa-windows-build", building, efivars, extra=[boot_iso, config_iso], usb=False,
+                                vnc=1), workdir)
         g = self.guest()
         vm.start()
         try:
             log("windows: VNC on 127.0.0.1:5901 to watch the install")
-            # Windows' UEFI boot loader waits for "Press any key to boot from CD or DVD".
-            for _ in range(40):
-                vm.send_keys(["spc"])
-                time.sleep(0.5)
             log("windows: unattended install running (expect 30-90 minutes on this hardware)")
-            t0 = time.monotonic()
-            n = 0
-            while True:
-                if not vm.running():
-                    raise RuntimeError("windows: VM exited during install")
-                probe = subprocess.run(g.ssh_argv("echo ok"), capture_output=True, text=True, timeout=60)
-                if probe.returncode == 0:
-                    break
-                elapsed = time.monotonic() - t0
-                if elapsed > 3 * 3600:
-                    raise TimeoutError("windows: no ssh 3 h into the install")
-                vm.screendump(workdir / f"install-{n:03d}.png")
-                n += 1
-                log(f"windows: installing, {elapsed / 60:.0f} min (latest screen: {workdir / f'install-{n - 1:03d}.png'})")
-                time.sleep(60)
-            log(f"windows: ssh up after {(time.monotonic() - t0) / 60:.0f} min; provisioning")
+            self._watch_install(vm, g, workdir)
+            log("windows: ssh up; provisioning")
             g.run(r"New-Item -ItemType Directory -Force C:\qa\mesa | Out-Null", timeout=60)
             g.put(GUEST_FILES / "provision.ps1", "/C:/qa/provision.ps1")
             g.put(GUEST_FILES / "qa-job.ps1", "/C:/qa/qa-job.ps1")
@@ -258,6 +319,37 @@ class WindowsPlatform:
             "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }, indent=2) + "\n")
         log(f"windows: golden image ready at {base}")
+
+    def _watch_install(self, vm: Vm, g: Guest, workdir: Path) -> None:
+        """Wait for sshd, keeping every distinct screen (sampled every 5 s) so a blue
+        screen that is up for seconds before an automatic restart is captured."""
+        t0 = time.monotonic()
+        last_probe = last_log = 0.0
+        last_hash = ""
+        frames = 0
+        while True:
+            if not vm.running():
+                raise RuntimeError(f"windows: VM exited during install; screens in {workdir}")
+            elapsed = time.monotonic() - t0
+            tmp = workdir / "screen.tmp.png"
+            vm.screendump(tmp)
+            digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
+            if digest != last_hash:
+                tmp.rename(workdir / f"install-{frames:04d}-{elapsed:05.0f}s.png")
+                frames += 1
+                last_hash = digest
+            if elapsed - last_probe >= 30:
+                last_probe = elapsed
+                probe = subprocess.run(g.ssh_argv("echo ok"), capture_output=True, text=True, timeout=60)
+                if probe.returncode == 0:
+                    log(f"windows: ssh up after {elapsed / 60:.0f} min")
+                    return
+            if elapsed - last_log >= 60:
+                last_log = elapsed
+                log(f"windows: installing, {elapsed / 60:.0f} min, {frames} distinct screens in {workdir}")
+            if elapsed > 3 * 3600:
+                raise TimeoutError("windows: no ssh 3 h into the install")
+            time.sleep(5)
 
     def _verify_desktop_jobs(self, g: Guest, vm: Vm, workdir: Path) -> None:
         """Both scheduled tasks must run a program inside the desktop session."""

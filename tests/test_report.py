@@ -30,7 +30,7 @@ def auto_qa_report(result: str) -> dict:
 def test_merge_prefixes_suite_paths_and_counts_install_checks(tmp_path: Path):
     checks = Checks("install")
     checks.record("udev", "udev rule", False, "missing")
-    report = write_target_report(tmp_path, FakeTarget(), checks, auto_qa_report=auto_qa_report("pass"),
+    report = write_target_report(tmp_path, FakeTarget(), [checks], auto_qa_report=auto_qa_report("pass"),
                                problem=None)
     assert report["counts"] == {"pass": 1, "fail": 1, "skip": 0, "error": 0}
     assert report["result"] == "fail"  # a failed install check fails the target even when --auto-qa passed
@@ -40,7 +40,7 @@ def test_merge_prefixes_suite_paths_and_counts_install_checks(tmp_path: Path):
 
 
 def test_auto_qa_problem_is_an_error_test(tmp_path: Path):
-    report = write_target_report(tmp_path, FakeTarget(), Checks("install"), auto_qa_report=None,
+    report = write_target_report(tmp_path, FakeTarget(), [Checks("install")], auto_qa_report=None,
                                problem="--auto-qa exited 1 without writing report.json")
     assert report["counts"]["error"] == 1 and report["result"] == "fail"
 

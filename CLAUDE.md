@@ -8,13 +8,18 @@ The goal is a repo you can clone onto a spare MacBook, run `./bootstrap.sh`, and
 end up with a new QA tester: a machine with a real Labrador board attached that
 notices each new release, installs it in fresh macOS / Linux / Windows
 environments, runs the app's built-in hardware and GUI QA against the installed
-binaries, and publishes the results to `https://qa-results.espotek.com` behind a
-password, where a human or an agent can inspect them.
+binaries, and publishes the results to `https://qa-results.espotek.com`, a
+public read-only site where a human or an agent can inspect them.
 
 This repo is **public**. Never commit secrets, host-specific addresses, account
 passwords or tunnel credentials; those live in the host's local config
-(`/Users/Shared/espotek-qa/config.toml` and the `qaweb` account's home), which
-`bootstrap.sh` creates.
+(`/Users/Shared/espotek-qa/config.toml`, `secrets/` and the `qaweb` account's
+home), which `bootstrap.sh` creates.
+
+The results site has no login (owner's decision, 2026-11-24): Labrador is open
+source and the results hold nothing confidential. It is read-only, sends
+`noindex` and a `robots.txt` that disallows everything, because it is served
+from a slow MacBook.
 
 ## HARD CONSTRAINT: waveform tests MUST run at exactly 831 Hz (owner, 2026-11-28)
 
@@ -181,9 +186,8 @@ labrador repo. The server depends only on this:
 - `com.espotek.qa.web` (account `qaweb`): the results site on 127.0.0.1:8890
 - `com.espotek.qa.tunnel` (account `qaweb`): cloudflared tunnel
   `espotek-qa-results` → `qa-results.espotek.com`
-- Secrets on the host: `/Users/Shared/espotek-qa/secrets/` (results-site
-  password, `qamac` password; mode 600, admin only),
-  `~qaweb/.config/espotek-qa/web.env` (password hash, session key) and
+- Secrets on the host: `/Users/Shared/espotek-qa/secrets/qamac-password`
+  (mode 600, admin only), `config.toml` (the Windows guest's password) and
   `~qaweb/.cloudflared/<tunnel-id>.json` (tunnel credentials).
 
 ### Findings so far
@@ -196,8 +200,8 @@ labrador repo. The server depends only on this:
   .deb's gap regardless of what the image contains.
 
 ### Testing the server itself
-`uv run pytest` covers the results site (auth, throttling, path safety, the
-env-file parsing) and the report merge. End-to-end behaviour is only proven
+`uv run pytest` covers the results site (public pages and API, robots,
+path safety) and the report merge. End-to-end behaviour is only proven
 by a real run on the tester.
 
 ## Conventions

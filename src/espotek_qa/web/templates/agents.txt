@@ -1,8 +1,7 @@
 Labrador QA results: notes for agents
 
-Authenticate every request with HTTP Basic auth: any username, and the
-results password as the password, for example
-  curl -u qa:$QA_RESULTS_PASSWORD https://{{ host }}/api/runs/latest
+The site is public and read-only; no authentication. For example
+  curl https://{{ host }}/api/runs/latest
 
 Endpoints (all JSON):
   /api/runs                  every run, newest first, with per-target results

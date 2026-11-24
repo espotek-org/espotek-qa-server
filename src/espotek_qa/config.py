@@ -57,8 +57,9 @@ class Paths:
         return self.home / "state"
 
     @property
-    def run_lock(self) -> Path:
-        return self.state / "run.lock"
+    def vm_lock(self) -> Path:
+        """Held by every run, image build and shell: the host has RAM for one VM at a time."""
+        return self.state / "vm.lock"
 
 
 PATHS = Paths(QA_HOME)

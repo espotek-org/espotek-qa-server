@@ -63,7 +63,6 @@ button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid
 <header><div class="wrap">
   <a class="brand" href="/">Labrador QA results</a>
   <span class="muted hide-sm">automatic release testing on real hardware</span>
-  {% if session.get('authed') %}<form method="post" action="/logout"><button>Log out</button></form>{% endif %}
 </div></header>
 <main class="wrap">{% block body %}{% endblock %}</main>
 </body>

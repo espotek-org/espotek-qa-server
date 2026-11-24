@@ -134,34 +134,9 @@ if ! id "$WEB_USER" >/dev/null 2>&1; then
   sudo dscl . create "/Users/$WEB_USER" IsHidden 1
 fi
 WEB_HOME=$(dscl . -read "/Users/$WEB_USER" NFSHomeDirectory | awk '{print $2}')
-sudo mkdir -p "$WEB_HOME/.config/espotek-qa" "$WEB_HOME/.cloudflared" "$WEB_HOME/Library/Logs"
-sudo chown -R "$WEB_USER":staff "$WEB_HOME/.config" "$WEB_HOME/.cloudflared" "$WEB_HOME/Library"
-sudo chmod 700 "$WEB_HOME/.config/espotek-qa" "$WEB_HOME/.cloudflared"
-
-step "Results site password"
-if [ ! -f "$QA_HOME/secrets/web-password" ]; then
-  rand 24 > "$QA_HOME/secrets/web-password"
-  chmod 600 "$QA_HOME/secrets/web-password"
-  NEW_PASSWORD=1
-fi
-hash=$("$QA_HOME/app/.venv/bin/python" -c \
-  'import sys; from werkzeug.security import generate_password_hash; print(generate_password_hash(sys.stdin.read().strip()))' \
-  < "$QA_HOME/secrets/web-password")
-# Keep the session key across reruns so logins survive a redeploy.
-if sudo test -f "$WEB_HOME/.config/espotek-qa/web.env"; then
-  secret=$(sudo sed -n 's/^QA_WEB_SECRET_KEY=//p' "$WEB_HOME/.config/espotek-qa/web.env")
-else
-  secret=$(rand 64)
-fi
-[ -n "$secret" ] || die "web.env exists but has no QA_WEB_SECRET_KEY"
-sudo tee "$WEB_HOME/.config/espotek-qa/web.env" >/dev/null <<EOF
-QA_RESULTS_DIR=$QA_HOME/results
-QA_WEB_PORT=$WEB_PORT
-QA_WEB_SECRET_KEY=$secret
-QA_WEB_PASSWORD_HASH=$hash
-EOF
-sudo chown "$WEB_USER":staff "$WEB_HOME/.config/espotek-qa/web.env"
-sudo chmod 600 "$WEB_HOME/.config/espotek-qa/web.env"
+sudo mkdir -p "$WEB_HOME/.cloudflared" "$WEB_HOME/Library/Logs"
+sudo chown -R "$WEB_USER":staff "$WEB_HOME/.cloudflared" "$WEB_HOME/Library"
+sudo chmod 700 "$WEB_HOME/.cloudflared"
 
 step "Cloudflare tunnel for $HOSTNAME_PUBLIC"
 if [ -n "$TUNNEL_CREDS" ]; then
@@ -259,10 +234,17 @@ fi
 
 step "launchd services"
 install_daemon() {  # label, then the plist body via stdin
-  local plist="/Library/LaunchDaemons/$1.plist"
-  sudo tee "$plist" >/dev/null
-  sudo chown root:wheel "$plist"
-  sudo chmod 644 "$plist"
+  local plist="/Library/LaunchDaemons/$1.plist" new
+  new=$(mktemp)
+  cat > "$new"
+  # Reloading stops the job (a running QA run included), so only reload on a change.
+  if sudo launchctl print "system/$1" >/dev/null 2>&1 && sudo cmp -s "$new" "$plist"; then
+    rm -f "$new"
+    echo "$1 unchanged"
+    return
+  fi
+  sudo install -o root -g wheel -m 644 "$new" "$plist"
+  rm -f "$new"
   if sudo launchctl print "system/$1" >/dev/null 2>&1; then
     # bootout returns before a KeepAlive job has fully unloaded; bootstrapping
     # too early fails with "5: Input/output error", so wait for it to go.
@@ -283,7 +265,8 @@ install_daemon com.espotek.qa.web <<EOF
   <key>UserName</key><string>$WEB_USER</string>
   <key>ProgramArguments</key><array>
     <string>$QA_HOME/app/.venv/bin/qa</string><string>web</string>
-    <string>--env-file</string><string>$WEB_HOME/.config/espotek-qa/web.env</string>
+    <string>--results-dir</string><string>$QA_HOME/results</string>
+    <string>--port</string><string>$WEB_PORT</string>
   </array>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>$WEB_HOME</string></dict>
   <key>RunAtLoad</key><true/>
@@ -344,8 +327,4 @@ if [ "$SKIP_VMS" = 0 ]; then
 fi
 
 step "Done"
-if [ "${NEW_PASSWORD:-0}" = 1 ]; then
-  echo "Results site password (also in $QA_HOME/secrets/web-password): $(cat "$QA_HOME/secrets/web-password")"
-else
-  echo "Results site password is in $QA_HOME/secrets/web-password"
-fi
+echo "Results: https://$HOSTNAME_PUBLIC"

@@ -6,8 +6,8 @@ looped back into the scope) watches for new releases of
 [espotek-org/labrador](https://github.com/espotek-org/labrador), installs each
 one the way a user would on Linux (.deb and AppImage), Windows and macOS, runs
 the installed app's own QA (`labrador --auto-qa <dir>`: hardware loopback and
-GUI tests), and publishes the results, screenshots included, to a
-password-protected site.
+GUI tests), and publishes the results, screenshots included, to a public
+read-only site.
 
 How it works and why it's built this way: [CLAUDE.md](CLAUDE.md).
 
@@ -40,9 +40,6 @@ What it does, in order (rerunning it is safe and is how you deploy changes):
 8. Builds the Linux golden VM image. The Windows image needs an ISO that
    Microsoft won't serve to scripts, so see below.
 
-The results site's password is printed at the end of the first run and kept in
-`/Users/Shared/espotek-qa/secrets/web-password`.
-
 ### The Windows image
 
 Microsoft refuses automated ISO downloads, so get the ISO in a browser from
@@ -50,7 +47,7 @@ Microsoft refuses automated ISO downloads, so get the ISO in a browser from
 multi-edition ISO for x64, English) and run:
 
 ```sh
-qa vm build windows --iso ~/Downloads/Win11_*.iso
+qa vm build windows --iso ~/Downloads/<the Windows 11 .iso>
 ```
 
 The unattended install takes 30 to 90 minutes. Windows runs unactivated.
@@ -82,12 +79,11 @@ qa vm shell linux             # fresh throwaway session with the board attached,
 
 ## Results
 
-<https://qa-results.espotek.com>, behind the password. Each run lists its
+<https://qa-results.espotek.com> (public). Each run lists its
 targets; each target shows the install checks and the app's tests (failures
 first, with measurements against their limits), the app screenshots with what
 each should show, and captures of the whole VM display taken every 20 seconds.
-Agents should read `/agents` there, which describes the JSON API (HTTP Basic
-auth with the same password).
+Agents should read `/agents` there, which describes the JSON API.
 
 ## The tests
 

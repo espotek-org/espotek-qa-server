@@ -1,86 +1,22 @@
-"""Password-protected results site (qa-results.espotek.com), served by waitress
+"""Public, read-only results site (qa-results.espotek.com), served by waitress
 on localhost behind a Cloudflare tunnel. Runs as the unprivileged `qaweb`
-account and only ever reads the results directory.
-
-Humans log in with the password (session cookie). Agents send the same
-password with HTTP Basic auth (any username) and use the /api/ routes.
+account and only ever reads the results directory. Labrador is open source and
+the results hold nothing confidential, so there is no login; agents use the
+/api/ routes.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import secrets
-import threading
-import time
-from collections import defaultdict, deque
 from pathlib import Path
 
-from flask import (Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory,
-                   session, url_for)
-from werkzeug.security import check_password_hash
+from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 from werkzeug.utils import safe_join
 
-MAX_FAILS = 8
-FAIL_WINDOW_S = 900
 
-
-class LoginThrottle:
-    """Refuse logins from an address after MAX_FAILS failures in FAIL_WINDOW_S."""
-
-    def __init__(self):
-        self._fails: dict[str, deque] = defaultdict(deque)
-        self._lock = threading.Lock()
-
-    def blocked(self, addr: str) -> bool:
-        with self._lock:
-            q = self._fails[addr]
-            while q and q[0] < time.monotonic() - FAIL_WINDOW_S:
-                q.popleft()
-            return len(q) >= MAX_FAILS
-
-    def fail(self, addr: str) -> None:
-        with self._lock:
-            self._fails[addr].append(time.monotonic())
-
-
-def create_app(results_dir: Path, password_hash: str, secret_key: str) -> Flask:
+def create_app(results_dir: Path) -> Flask:
     app = Flask(__name__)
-    app.config.update(
-        SECRET_KEY=secret_key,
-        SESSION_COOKIE_SECURE=True,
-        SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE="Lax",
-        PERMANENT_SESSION_LIFETIME=30 * 24 * 3600,
-    )
-    throttle = LoginThrottle()
-
-    def client_addr() -> str:
-        # cloudflared is the only client of this localhost socket; it passes the visitor's address here.
-        return request.headers.get("CF-Connecting-IP", request.remote_addr or "unknown")
-
-    def password_ok(pw: str) -> bool:
-        return check_password_hash(password_hash, pw)
-
-    @app.before_request
-    def require_auth():
-        if request.endpoint in ("login", "healthz", "static"):
-            return None
-        if session.get("authed"):
-            return None
-        auth = request.authorization
-        if auth is not None and auth.type == "basic":
-            addr = client_addr()
-            if throttle.blocked(addr):
-                return Response("too many failed logins; try later\n", 429)
-            if auth.password and password_ok(auth.password):
-                return None
-            throttle.fail(addr)
-        # API clients and anyone who sent (wrong) Basic credentials get a 401; browsers go to the login page.
-        if request.path.startswith("/api/") or auth is not None:
-            return Response("authentication required\n", 401,
-                            {"WWW-Authenticate": 'Basic realm="Labrador QA results"'})
-        return redirect(url_for("login", next=request.full_path))
 
     @app.after_request
     def headers(resp: Response) -> Response:
@@ -90,30 +26,10 @@ def create_app(results_dir: Path, password_hash: str, secret_key: str) -> Flask:
         resp.headers["X-Frame-Options"] = "DENY"
         return resp
 
-    @app.route("/login", methods=["GET", "POST"])
-    def login():
-        error = None
-        nxt = request.values.get("next", "/")
-        if not nxt.startswith("/") or nxt.startswith("//"):
-            nxt = "/"
-        if request.method == "POST":
-            addr = client_addr()
-            if throttle.blocked(addr):
-                error = "Too many failed attempts from your address. Try again in a few minutes."
-            elif password_ok(request.form["password"]):
-                session.clear()
-                session["authed"] = True
-                session.permanent = True
-                return redirect(nxt)
-            else:
-                throttle.fail(addr)
-                error = "That password isn't right."
-        return render_template("login.html", error=error, next=nxt)
-
-    @app.post("/logout")
-    def logout():
-        session.clear()
-        return redirect(url_for("login"))
+    @app.get("/robots.txt")
+    def robots():
+        # Public, but served from a slow MacBook: keep crawlers off the screenshots.
+        return Response("User-agent: *\nDisallow: /\n", mimetype="text/plain")
 
     @app.get("/healthz")
     def healthz():
@@ -204,26 +120,9 @@ def create_app(results_dir: Path, password_hash: str, secret_key: str) -> Flask:
     return app
 
 
-def read_env_file(path: Path) -> dict[str, str]:
-    """KEY=VALUE lines, taken literally (password hashes contain `$`, so never source this as shell)."""
-    env = {}
-    for line in path.read_text().splitlines():
-        if line.strip():
-            key, value = line.split("=", 1)
-            env[key] = value
-    return env
-
-
-def serve(env_file: Path) -> None:
+def serve(results_dir: Path, port: int) -> None:
     from waitress import serve as waitress_serve
 
-    env = read_env_file(env_file)
-    results = Path(env["QA_RESULTS_DIR"])
-    app = create_app(results, env["QA_WEB_PASSWORD_HASH"], env["QA_WEB_SECRET_KEY"])
-    port = int(env["QA_WEB_PORT"])
-    print(f"serving {results} on 127.0.0.1:{port}", flush=True)
+    app = create_app(results_dir)
+    print(f"serving {results_dir} on 127.0.0.1:{port}", flush=True)
     waitress_serve(app, host="127.0.0.1", port=port, threads=8, ident="labrador-qa")
-
-
-def new_secret() -> str:
-    return secrets.token_urlsafe(48)

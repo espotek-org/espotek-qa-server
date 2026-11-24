@@ -108,6 +108,7 @@ class VmSpec:
     extra_drives: list[Path] = field(default_factory=list)  # read-only CD images (install media, seeds)
     usb_passthrough: bool = True
     vnc_display: int | None = None  # 127.0.0.1:590N, for watching a build by eye
+    cpu: str = "host"
 
 
 class Vm:
@@ -129,7 +130,7 @@ class Vm:
             "-name", s.name,
             "-machine", "q35",
             "-accel", "hvf",
-            "-cpu", "host",
+            "-cpu", s.cpu,
             "-smp", str(self.cfg.vm_cpus),
             "-m", str(self.cfg.vm_memory_mb),
             "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code(self.cfg)}",
@@ -143,19 +144,20 @@ class Vm:
             "-serial", f"file:{self.serial_log}",
             "-rtc", "base=utc",
         ]
+        # The disk boots first and the CDs after it: an empty disk falls through to the
+        # install CD, and once Setup has written its boot files the disk wins, so an
+        # install CD that boots without a prompt can't restart Setup in a loop.
+        argv += ["-drive", f"file={s.disk},if=none,id=disk0,format=qcow2,discard=unmap"]
         if s.disk_device == "virtio":
-            argv += ["-drive", f"file={s.disk},if=virtio,format=qcow2,discard=unmap"]
+            argv += ["-device", "virtio-blk-pci,drive=disk0,bootindex=0"]
         elif s.disk_device == "nvme":
-            argv += [
-                "-drive", f"file={s.disk},if=none,id=disk0,format=qcow2,discard=unmap",
-                "-device", "nvme,drive=disk0,serial=qa0",
-            ]
+            argv += ["-device", "nvme,drive=disk0,serial=qa0,bootindex=0"]
         else:
             raise ValueError(f"unknown disk_device {s.disk_device!r}")
         for i, cd in enumerate(s.extra_drives):
             argv += [
                 "-drive", f"file={cd},if=none,id=cd{i},media=cdrom,readonly=on",
-                "-device", f"ide-cd,drive=cd{i},bus=ide.{i}",
+                "-device", f"ide-cd,drive=cd{i},bus=ide.{i},bootindex={i + 1}",
             ]
         if s.usb_passthrough:
             # One usb-host per identity: the board re-enumerates as the DFU
@@ -191,11 +193,6 @@ class Vm:
         assert self.qmp is not None
         path.parent.mkdir(parents=True, exist_ok=True)
         self.qmp.execute("screendump", filename=str(path), format="png")
-
-    def send_keys(self, keys: list[str]) -> None:
-        """Press a chord, e.g. ["ctrl", "alt", "delete"] (QKeyCode names)."""
-        assert self.qmp is not None
-        self.qmp.execute("send-key", keys=[{"type": "qcode", "data": k} for k in keys])
 
     def wait_exit(self, timeout: float) -> bool:
         assert self.proc is not None
