@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from .config import PATHS, log
+
+
+def make_public(path: Path) -> None:
+    """Directories 755 and files 644, for `path` and everything under it."""
+    if path.is_dir():
+        path.chmod(0o755)
+        for root, dirs, files in os.walk(path):
+            for d in dirs:
+                os.chmod(os.path.join(root, d), 0o755)
+            for f in files:
+                os.chmod(os.path.join(root, f), 0o644)
+    else:
+        path.chmod(0o644)
 
 
 @dataclass(frozen=True)
@@ -54,11 +68,16 @@ class Guest:
         )
 
     def get(self, remote: str, local: Path, *, timeout: float = 1800) -> None:
+        """Copy a file or directory out of the guest into the results. scp gives the copies
+        the modes the guest reports, and Windows' sshd reports 600 for files and 700 for
+        directories, which the results site (account `qaweb`) can't read; so everything
+        copied is made readable by every account."""
         local.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
             ["scp", *self._opts(), "-q", "-r", "-P", str(self.port), f"{self.user}@{self.host}:{remote}", str(local)],
             check=True, timeout=timeout,
         )
+        make_public(local)
 
     def responds(self) -> bool:
         """Whether sshd in the guest answers. A guest that is up but too busy to finish the

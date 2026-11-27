@@ -64,6 +64,8 @@ button { font: inherit; padding: 4px 12px; border-radius: 6px; border: 1px solid
   <a class="brand" href="/">Labrador QA results</a>
   <span class="muted hide-sm">automatic release testing on real hardware</span>
 </div></header>
-<main class="wrap">{% block body %}{% endblock %}</main>
+{# Cloudflare rewrites anything that looks like an email address into a link to its decoder, and the
+   reports hold addresses like qa@<guest IP> in scp commands; email_off keeps the text as it is #}
+<main class="wrap"><!--email_off-->{% block body %}{% endblock %}<!--/email_off--></main>
 </body>
 </html>

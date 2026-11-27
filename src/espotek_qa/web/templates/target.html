@@ -10,13 +10,8 @@
   {% if entry.message %}<br><b>{{ entry.message }}</b>{% endif %}
 </p>
 <p class="muted">Logs:
-  <a href="{{ f('logs/install.log') }}">install</a> ·
-  <a href="{{ f('logs/auto-qa.log') }}">app output</a> ·
-  <a href="{{ f('auto-qa/progress.log') }}">--auto-qa progress</a> ·
-  <a href="{{ f('logs/serial.log') }}">serial console</a> ·
-  <a href="{{ f('logs/vmware.log') }}">vmware</a> ·
-  {% if entry.result == 'error' %}<a href="{{ f('logs/error.txt') }}"><b>traceback</b></a> ·{% endif %}
-  <a href="{{ f('report.json') }}">report.json</a></p>
+  {% for p in logs %}<a class="mono" href="{{ f(p) }}">{% if p == 'logs/error.txt' %}<b>{{ p }} (traceback)</b>{% else %}{{ p }}{% endif %}</a> · {% endfor %}
+  <a class="mono" href="{{ f('report.json') }}">report.json</a></p>
 
 <h2>Tests</h2>
 <div class="panel scroll"><table>
@@ -29,8 +24,10 @@
       {% if t.message %}<p class="msg">{{ t.message }}</p>{% endif %}
       {% if t.measurements %}<table class="meas">
         {% for m in t.measurements %}
-        {% set bad = (m.min is not none and m.value < m.min) or (m.max is not none and m.value > m.max) %}
-        <tr><td>{{ m.name }}</td><td class="mono {{ 'out-of-range' if bad }}">{{ m.value }} {{ m.unit }}</td>
+        {# JSON has no NaN, so a measurement the app couldn't take (NaN) arrives as null #}
+        {% if m.value is none %}{% set bad = m.min is not none or m.max is not none %}
+        {% else %}{% set bad = (m.min is not none and m.value < m.min) or (m.max is not none and m.value > m.max) %}{% endif %}
+        <tr><td>{{ m.name }}</td><td class="mono {{ 'out-of-range' if bad }}">{{ 'NaN' if m.value is none else m.value }} {{ m.unit }}</td>
             <td class="muted mono">expected {{ m.expected }}{% if m.min is not none %}, {{ m.min }}…{{ m.max }}{% endif %}</td></tr>
         {% endfor %}
       </table>{% endif %}

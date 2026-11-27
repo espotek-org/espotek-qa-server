@@ -58,6 +58,15 @@ def create_app(results_dir: Path) -> Flask:
                 screens = json.load(f)
         return report, screens
 
+    def target_files(run_id: str, target: str, subdir: str) -> list[str]:
+        """Paths (relative to the target) of the files in one of its directories. Which logs a
+        target has depends on its platform and on the tester's version (QEMU-era runs have
+        qemu.log, macOS runs no VM logs), so pages link what is there."""
+        path = safe_join(str(results_dir), run_id, target, subdir)
+        if path is None or not os.path.isdir(path):
+            return []
+        return sorted(f"{subdir}/{name}" for name in os.listdir(path) if os.path.isfile(os.path.join(path, name)))
+
     # --- pages ----------------------------------------------------------------
 
     @app.get("/")
@@ -80,7 +89,8 @@ def create_app(results_dir: Path) -> Flask:
         order = {"error": 0, "fail": 1, "skip": 2, "pass": 3}
         tests = sorted(report["tests"], key=lambda t: order[t["status"]])
         return render_template("target.html", run=summary, entry=entry, report=report, tests=tests,
-                               screens=screens["screens"])
+                               screens=screens["screens"],
+                               logs=target_files(run_id, target, "logs") + target_files(run_id, target, "auto-qa"))
 
     @app.get("/files/<path:path>")
     def files(path: str):
@@ -111,7 +121,7 @@ def create_app(results_dir: Path) -> Flask:
     @app.get("/api/runs/<run_id>/<target>")
     def api_target(run_id: str, target: str):
         report, screens = target_report(run_id, target)
-        return jsonify(report | {"vm_screens": screens["screens"]})
+        return jsonify(report | {"vm_screens": screens["screens"], "logs": target_files(run_id, target, "logs")})
 
     @app.get("/agents")
     def agents():
