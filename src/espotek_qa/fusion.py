@@ -17,10 +17,13 @@ import struct
 import subprocess
 import time
 import zlib
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .config import Config, log
+from .config import PATHS, Config, log
+from .locks import flock
 
 FUSION_LIB = Path("/Applications/VMware Fusion.app/Contents/Library")
 VMRUN = FUSION_LIB / "vmrun"
@@ -135,6 +138,20 @@ def _vmrun(vmdir: Path, *args: str, timeout: float = 300) -> str:
     if r.returncode != 0:
         raise RuntimeError(f"vmrun {' '.join(args)} exited {r.returncode}: {text.strip()[-1000:]}")
     return text
+
+
+@contextmanager
+def one_vm() -> Iterator[None]:
+    """Hold the VM lock (one VM at a time: there is RAM for one guest) with no VM running.
+    A VM still running once the lock is held was left by a process that died without
+    stopping it (a killed `qa run` leaves its VM up, holding the board and half the RAM),
+    so it is powered off."""
+    with flock(PATHS.vm_lock, "VM"):
+        out = subprocess.run([str(VMRUN), "list"], capture_output=True, text=True, timeout=60, check=True).stdout
+        for vmx in out.splitlines()[1:]:  # after "Total running VMs: N"
+            log(f"powering off {vmx}, left running by a process that died")
+            _vmrun(Path(vmx).parent, "stop", vmx, "hard")
+        yield
 
 
 def vdiskmanager(*args: str) -> None:

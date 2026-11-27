@@ -69,9 +69,9 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
         if not (d / src.name).exists():
             log(f"copying {src.name} into {d}")
             shutil.copyfile(src, d / src.name)
-    from .locks import flock
+    from .fusion import one_vm
 
-    with flock(PATHS.vm_lock, "VM"):
+    with one_vm():
         platform(args.platform).build_base(load_config(), force=args.force, resume=args.resume)
     return 0
 

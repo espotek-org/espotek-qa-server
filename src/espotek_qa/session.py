@@ -11,10 +11,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .config import PATHS, Config
-from .fusion import GOLDEN, write_vmx
+from .config import Config
+from .fusion import GOLDEN, one_vm, write_vmx
 from .guest import Guest
-from .locks import flock
 
 
 @dataclass
@@ -31,7 +30,7 @@ def vm_session(cfg: Config, platform, logs: Path) -> Iterator[Session]:
     vm = platform.vm(cfg)
     if not vm.vmx.exists() or GOLDEN not in vm.snapshots():
         raise FileNotFoundError(f"no golden image for {platform.name}; run `qa vm build {platform.name}`")
-    with flock(PATHS.vm_lock, "VM"):
+    with one_vm():
         # Also undoes whatever a run that died without cleaning up left behind.
         vm.revert(GOLDEN)
         # The session's memory and vCPU count come from the config, whatever the .vmx
