@@ -893,3 +893,45 @@ without TSX), and the build keeps every distinct screen at 5 s intervals.
   isn't a multiple of 1 ms, alongside the suggested 891 Hz on SG1.
 - Work on the app goes on labrador branches (`auto-qa-weird-freq`); nothing is
   pushed to `unified-app`, because that publishes the public beta.
+
+## Windows 7 groundwork (2026-11-28, from research; nothing built yet)
+
+The facts a Windows 7 SP1 target (x64 and x86) depends on, gathered from the
+vendors' documentation before any build. Each needs confirming in a VM.
+
+- Firmware: BIOS for both. 32-bit Windows 7 has no UEFI support, and 64-bit
+  Windows 7 needs a CSM-style firmware (a Workstation user reported SP1 media
+  not booting under VMware EFI). So the answer file needs an MBR layout, and
+  the no-prompt ISO patch (UEFI only) doesn't apply.
+- Disk: no inbox NVMe driver (KB2990941 adds one, but it is no longer
+  distributed and has to be slipstreamed), so SATA (AHCI) instead.
+- USB: no inbox xHCI driver, so UHCI, as on the Linux guest; the board is
+  full speed.
+- NIC: e1000e is unproven on Windows 7; plain e1000 is VMware's usual choice.
+- VMware Tools: 12.4.5 is the last release for 32-bit Windows, and its
+  `VMware-tools-windows-12.4.5-23787635.iso` (packages.vmware.com) supports
+  Windows 7 SP1, x64 and x86, the same ISO the windows10-x86 target needs.
+  Its notes require KB4474419 (SHA-2 code signing) first. Whether its SVGA
+  driver gives Windows 7 OpenGL 3.2 is not documented.
+- SHA-2: a fresh Windows 7 SP1 needs KB4474419 and the servicing stack update
+  KB4490628 (Microsoft Update Catalog) before SHA-2-signed drivers and
+  updates install; the app's driver packages and VMware Tools both need it.
+- PowerShell: 2.0 ships. WMF 5.1 (KB3191566) needs .NET 4.5.2, and even then
+  the OS modules the Windows 10 scripts use don't exist on 7: Get-Volume,
+  Register/Start-ScheduledTask, New-NetFirewallRule, Get-PnpDevice and
+  `pnputil /enum-drivers` become WMI queries, `schtasks.exe`,
+  `netsh advfirewall` and `pnputil -e`.
+- OpenSSH: Win32-OpenSSH's wiki says its releases install on Windows 7 and up
+  (with `netsh` for the firewall rule); 10.0.0.0p2 on Windows 7 is untested.
+- The app: Inno Setup 6.3+ needs an updated Windows 7 SP1 by default
+  (`MinVersion` 6.1sp1); libusbK 3.0.7 still works on 7 per its maintainer,
+  but whether its package is SHA-1 or SHA-256 signed is unknown; libusb
+  supports Vista and newer; SDL3's docs still list every desktop Windows.
+- Activation: Windows 7 Pro's KMS client key is FJ82H-XT6CR-J8D7P-XQJJ2-GPDD4;
+  unactivated it runs for a 30-day grace period, which the golden snapshot
+  restarts every session.
+
+So a Windows 7 target is its own platform (BIOS, SATA, e1000, UHCI, MBR,
+PowerShell-2-era provisioning), not a variant of the Windows 10 one, and it
+needs three downloads besides the ISOs: VMware Tools 12.4.5, KB4474419 and
+KB4490628.
