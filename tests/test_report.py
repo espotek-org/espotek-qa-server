@@ -45,6 +45,13 @@ def test_auto_qa_problem_is_an_error_test(tmp_path: Path):
     assert report["counts"]["error"] == 1 and report["result"] == "fail"
 
 
+def test_auto_qa_problem_names_only_the_logs_that_were_saved(tmp_path: Path):
+    (tmp_path / "logs").mkdir()
+    (tmp_path / "logs" / "auto-qa.log").write_text("x")
+    report = write_target_report(tmp_path, FakeTarget(), [], auto_qa_report=None, problem="the VM died")
+    assert [a["path"] for a in report["tests"][-1]["artifacts"]] == ["logs/auto-qa.log"]
+
+
 def test_release_fingerprint_follows_assets():
     a = Asset("x.deb", 1, "aa", "t", "u")
     r1 = Release("o/r", "t", "n", "c" * 40, "p", {"x.deb": a})

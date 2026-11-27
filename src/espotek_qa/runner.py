@@ -320,10 +320,12 @@ def write_target_report(tdir: Path, target: Target, checks: list[Checks], *, aut
             tests.append(t)
         screenshots = [dict(s, path=f"auto-qa/{s['path']}") for s in auto_qa_report["screenshots"]]
     if problem is not None:
+        # a session that broke early may have left either log behind or neither
+        logs = [{"path": "logs/auto-qa.log", "kind": "log", "caption": "app stdout/stderr"},
+                {"path": "auto-qa/progress.log", "kind": "log", "caption": "--auto-qa progress"}]
         tests.append({"id": "auto_qa.run", "group": "auto_qa", "title": "labrador --auto-qa ran to completion",
                       "status": "error", "duration_s": 0, "message": problem, "measurements": [],
-                      "artifacts": [{"path": "logs/auto-qa.log", "kind": "log", "caption": "app stdout/stderr"},
-                                    {"path": "auto-qa/progress.log", "kind": "log", "caption": "--auto-qa progress"}]})
+                      "artifacts": [a for a in logs if (tdir / a["path"]).is_file()]})
     counts = counts_of(tests)
     report = {
         "schema_version": 1,

@@ -32,7 +32,8 @@
         {% endfor %}
       </table>{% endif %}
       {% for a in t.artifacts %}
-        {% if a.kind == 'png' %}<a href="{{ f(a.path) }}"><img src="{{ f(a.path) }}" alt="{{ a.caption }}" loading="lazy" style="max-width: 360px; width: 100%; border-radius: 4px; margin-top: 6px; display: block;"></a>
+        {% if not saved(a.path) %}<span class="muted">{{ a.caption or a.path }} (not saved: <span class="mono">{{ a.path }}</span>)</span><br>
+        {% elif a.kind == 'png' %}<a href="{{ f(a.path) }}"><img src="{{ f(a.path) }}" alt="{{ a.caption }}" loading="lazy" style="max-width: 360px; width: 100%; border-radius: 4px; margin-top: 6px; display: block;"></a>
         {% else %}<a href="{{ f(a.path) }}">{{ a.caption or a.path }}</a><br>{% endif %}
       {% endfor %}
     </td>

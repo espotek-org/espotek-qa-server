@@ -69,7 +69,11 @@ def results(tmp_path: Path) -> Path:
     e = run / "linux-deb"
     for p in ("logs/install.log", "logs/error.txt"):
         write(e / p, "x")
-    write(e / "report.json", report("error", [], []))
+    # reports from before 28 Nov 2026 name the app's logs even when neither was saved
+    write(e / "report.json", report("error", [
+        {"id": "auto_qa.run", "group": "auto_qa", "title": "t", "status": "error", "duration_s": 0,
+         "message": "the VM died", "measurements": [],
+         "artifacts": [{"path": "logs/auto-qa.log", "kind": "log", "caption": "app stdout/stderr"}]}], []))
     targets.append({"id": "linux-deb", "asset": "a", "status": "done", "result": "error", "counts": COUNTS,
                     "message": "the VM died"})
 
@@ -125,6 +129,11 @@ def test_every_link_on_every_page_resolves(results: Path):
 def test_a_nan_measurement_shows_as_out_of_range(results: Path):
     page = create_app(results).test_client().get("/runs/r1/windows11").get_data(as_text=True)
     assert '<td class="mono out-of-range">NaN s</td>' in page
+
+
+def test_an_artifact_that_was_never_saved_is_not_a_link(results: Path):
+    page = create_app(results).test_client().get("/runs/r1/linux-deb").get_data(as_text=True)
+    assert "app stdout/stderr (not saved" in page
 
 
 def test_api_lists_a_targets_logs(results: Path):

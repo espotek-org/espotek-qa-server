@@ -88,8 +88,14 @@ def create_app(results_dir: Path) -> Flask:
         report, screens = target_report(run_id, target)
         order = {"error": 0, "fail": 1, "skip": 2, "pass": 3}
         tests = sorted(report["tests"], key=lambda t: order[t["status"]])
+        def saved(p: str) -> bool:
+            """Whether an artifact a report names was saved: reports written before 28 Nov 2026
+            name the app's logs even for sessions that broke before either was copied."""
+            path = safe_join(str(results_dir), run_id, target, p)
+            return path is not None and os.path.isfile(path)
+
         return render_template("target.html", run=summary, entry=entry, report=report, tests=tests,
-                               screens=screens["screens"],
+                               screens=screens["screens"], saved=saved,
                                logs=target_files(run_id, target, "logs") + target_files(run_id, target, "auto-qa"))
 
     @app.get("/files/<path:path>")
