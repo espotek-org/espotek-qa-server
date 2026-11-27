@@ -1,8 +1,13 @@
 {% extends "base.html" %}
 {% block title %}{{ entry.id }} · {{ run.run_id }}{% endblock %}
-{% block head %}<meta http-equiv="refresh" content="30">{% endblock %}
+{% block head %}{% if entry.status != 'done' %}<meta http-equiv="refresh" content="30">{% endif %}{% endblock %}
 {% block body %}
 <p><a href="/runs/{{ run.run_id }}">← Run {{ run.run_id }}</a></p>
+{% if entry.status == 'done' %}
+<h1>{{ entry.id }} <span class="pill {{ entry.result }}">{{ entry.result }}</span></h1>
+<p class="muted">This target ended without a report: <b>{{ entry.message }}</b></p>
+{% else %}
 <h1>{{ entry.id }} <span class="pill {{ 'running' if entry.status == 'running' else 'pending' }}">{{ entry.status }}</span></h1>
 <p class="muted">This target hasn't finished yet. The page refreshes every 30 seconds.</p>
+{% endif %}
 {% endblock %}

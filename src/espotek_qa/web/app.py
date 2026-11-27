@@ -83,7 +83,9 @@ def create_app(results_dir: Path) -> Flask:
         entry = next((t for t in summary["targets"] if t["id"] == target), None)
         if entry is None:
             abort(404)
-        if entry["status"] != "done":
+        # Unfinished targets have no report yet, and neither do the targets of a run that stopped
+        # early (the board couldn't be flashed before it, or the tester died during it).
+        if entry["status"] != "done" or not os.path.isfile(results_dir / run_id / target / "report.json"):
             return render_template("target_pending.html", run=summary, entry=entry)
         report, screens = target_report(run_id, target)
         order = {"error": 0, "fail": 1, "skip": 2, "pass": 3}

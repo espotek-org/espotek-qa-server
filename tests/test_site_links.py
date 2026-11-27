@@ -79,6 +79,9 @@ def results(tmp_path: Path) -> Path:
 
     targets.append({"id": "linux-appimage", "asset": "a", "status": "pending", "result": None, "counts": None,
                     "message": ""})
+    # a target of a run that stopped early ends without a report
+    targets.append({"id": "windows10", "asset": "a", "status": "done", "result": "error", "counts": None,
+                    "message": "the tester stopped during this run"})
     write(run / "run.json", {"run_id": "r1", "status": "running", "result": None, "release": RELEASE,
                              "started_at": "2026-11-28T00:00:00+00:00", "finished_at": None, "targets": targets})
     write(tmp_path / "index.json", {"runs": [{
@@ -134,6 +137,11 @@ def test_a_nan_measurement_shows_as_out_of_range(results: Path):
 def test_an_artifact_that_was_never_saved_is_not_a_link(results: Path):
     page = create_app(results).test_client().get("/runs/r1/linux-deb").get_data(as_text=True)
     assert "app stdout/stderr (not saved" in page
+
+
+def test_a_target_that_ended_without_a_report_says_why(results: Path):
+    page = create_app(results).test_client().get("/runs/r1/windows10").get_data(as_text=True)
+    assert "ended without a report: <b>the tester stopped during this run</b>" in page
 
 
 def test_api_lists_a_targets_logs(results: Path):
