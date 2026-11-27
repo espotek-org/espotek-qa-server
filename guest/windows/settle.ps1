@@ -32,8 +32,10 @@ for ($try = 1; ; $try++) {
 Start-MpScan -ScanType QuickScan
 'Defender quick scan: done'
 
-foreach ($ngen in "$env:windir\Microsoft.NET\Framework64\v4.0.30319\ngen.exe",
-                  "$env:windir\Microsoft.NET\Framework\v4.0.30319\ngen.exe") {
+# 32-bit Windows has only the 32-bit framework.
+$ngens = @("$env:windir\Microsoft.NET\Framework\v4.0.30319\ngen.exe")
+if ([Environment]::Is64BitOperatingSystem) { $ngens += "$env:windir\Microsoft.NET\Framework64\v4.0.30319\ngen.exe" }
+foreach ($ngen in $ngens) {
     & $ngen executeQueuedItems /nologo | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "$ngen executeQueuedItems exited $LASTEXITCODE" }
     ".NET queue flushed: $ngen"

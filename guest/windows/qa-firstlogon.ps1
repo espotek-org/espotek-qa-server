@@ -6,8 +6,10 @@ New-Item -ItemType Directory -Force C:\qa | Out-Null
 Start-Transcript -Path C:\qa\firstlogon.log
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-$msi = Get-ChildItem $src -Filter 'OpenSSH-Win64-*.msi' | Select-Object -First 1
-$p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$($msi.FullName)`" /qn /norestart"
+# The config CD carries the MSI for the guest's architecture (OpenSSH-Win64 or OpenSSH-Win32).
+$msi = @(Get-ChildItem $src -Filter 'OpenSSH-*.msi')
+if ($msi.Count -ne 1) { throw "expected one OpenSSH MSI on the config CD, found $($msi.Count)" }
+$p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList "/i `"$($msi[0].FullName)`" /qn /norestart"
 if ($p.ExitCode -ne 0) { throw "OpenSSH MSI exited $($p.ExitCode)" }
 
 # qa is an administrator, so sshd reads keys from administrators_authorized_keys,

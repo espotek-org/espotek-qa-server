@@ -8,7 +8,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import plistlib
 import shutil
 import subprocess
 import tempfile
@@ -40,14 +39,22 @@ VNC_PORT = 5912
 # take minutes to answer.
 SLOW = 300
 
-OPENSSH_MSI = ("https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/"
-               "OpenSSH-Win64-v10.0.0.0.msi",
-               "ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9")
-# VMware Tools, from Fusion's own bundle (covered by its code signature), for the SVGA 3D
-# display driver and its OpenGL: Windows alone has the Basic Display Adapter, with GL 1.1.
-VMWARE_TOOLS = FUSION_LIB / "isoimages" / "x86_x64"
-VMWARE_TOOLS_ISO = VMWARE_TOOLS / "windows.iso"
+# Win32-OpenSSH for the guest's architecture; sha256 from GitHub's release digests.
+OPENSSH_RELEASE = "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/"
+OPENSSH_MSI = {
+    "x64": ("OpenSSH-Win64-v10.0.0.0.msi", "ddec9c53864280759cf9f74791cefd387100e3946aa849a1c138a4ed1b96b7d9"),
+    "x86": ("OpenSSH-Win32-v10.0.0.0.msi", "da3791ec28d1ab480466cf45b9983a747f8f046c86f4ffb99d9f7a6055982c04"),
+}
+# VMware Tools, for the SVGA 3D display driver and its OpenGL: Windows alone has the Basic
+# Display Adapter, with GL 1.1. For x64 guests it comes from Fusion's own bundle (covered by
+# its code signature). Fusion bundles no 32-bit Windows tools, and VMware Tools 12.5 dropped
+# 32-bit Windows, so x86 guests need 12.4.5's ISO (setup.exe is the 32-bit installer), put by
+# hand in the cache; install-vmtools.ps1 checks its setup's Authenticode signature.
+VMWARE_TOOLS_BUNDLED = FUSION_LIB / "isoimages" / "x86_x64"
+VMWARE_TOOLS_X86_URL = "https://packages.vmware.com/tools/releases/12.4.5/windows/VMware-tools-windows-12.4.5-23787635.iso"
 VMWARE_GPU = "VMware SVGA 3D"
+# The machine field of each exe's PE header, as the guest prints it
+PE_MACHINE = {"x64": "8664", "x86": "14c"}
 
 
 def ps_quote(s: str) -> str:
@@ -63,22 +70,32 @@ def win_join(*parts: str) -> str:
 @dataclass(frozen=True)
 class WindowsVersion:
     """A Windows release under test: its platform and target name, VMware's guest OS id for
-    it, and the page Microsoft offers its ISO on."""
+    it, the page Microsoft offers its ISO on, and its architecture ("x64" or "x86"). A 32-bit
+    guest boots the same way as a 64-bit one: Fusion gives it 32-bit UEFI firmware (EFI32.ROM)
+    and the x86 ISO carries bootia32.efi and efisys_noprompt.bin."""
     name: str
     label: str
     guest_os: str
     iso_page: str
+    arch: str
+
+    @property
+    def unattend_arch(self) -> str:
+        """processorArchitecture in autounattend.xml."""
+        return {"x64": "amd64", "x86": "x86"}[self.arch]
 
 
 WINDOWS_10 = WindowsVersion("windows10", "Windows 10", "windows9-64",
-                            "https://www.microsoft.com/software-download/windows10ISO")
+                            "https://www.microsoft.com/software-download/windows10ISO", "x64")
+WINDOWS_10_X86 = WindowsVersion("windows10-x86", "Windows 10 (32-bit)", "windows9",
+                                "https://www.microsoft.com/software-download/windows10ISO", "x86")
 WINDOWS_11 = WindowsVersion("windows11", "Windows 11", "windows11-64",
-                            "https://www.microsoft.com/software-download/windows11")
+                            "https://www.microsoft.com/software-download/windows11", "x64")
 
 
 def iso_help(version: WindowsVersion) -> str:
-    return (f"Download the {version.label} x64 ISO (English) in a browser from {version.iso_page}, then run "
-            f"`qa vm build {version.name} --iso <file>`. Microsoft refuses automated ISO requests.")
+    return (f"Download the {version.label} {version.arch} ISO (English) in a browser from {version.iso_page}, "
+            f"then run `qa vm build {version.name} --iso <file>`. Microsoft refuses automated ISO requests.")
 
 
 def windows_iso_dir(version: WindowsVersion) -> Path:
@@ -96,6 +113,11 @@ def windows_iso(version: WindowsVersion) -> tuple[Path, str]:
                                 f"{[i.name for i in isos]}. {iso_help(version)}")
     log(f"{version.name}: hashing {isos[0].name}")
     return isos[0], sha256_file(isos[0])
+
+
+def autounattend(version: WindowsVersion, password: str) -> str:
+    return ((GUEST_FILES / "autounattend.xml").read_text()
+            .replace("{{ARCH}}", version.unattend_arch).replace("{{PASSWORD}}", password))
 
 
 SECTOR = 2048
@@ -159,12 +181,22 @@ def noprompt_iso(iso: Path, sha: str) -> Path:
     return dest
 
 
-def vmware_tools() -> dict:
-    """The VMware Tools ISO in Fusion's bundle, its version and sha256 (for base.json)."""
-    with (VMWARE_TOOLS / "tools-windows.plist").open("rb") as f:
-        info = plistlib.load(f)
-    return {"iso": str(VMWARE_TOOLS_ISO), "version": f"{info['CFBundleShortVersionString']} "
-            f"build {info['CFBundleVersion']}", "sha256": sha256_file(VMWARE_TOOLS_ISO)}
+def vmware_tools_iso(version: WindowsVersion) -> Path:
+    if version.arch == "x64":
+        return VMWARE_TOOLS_BUNDLED / "windows.iso"
+    d = PATHS.cache / "vmware-tools-x86"
+    isos = sorted(d.glob("*.iso"))
+    if len(isos) != 1:
+        raise FileNotFoundError(f"{version.name} needs VMware Tools 12.4.5 for 32-bit Windows: expected exactly one "
+                                f".iso in {d}, found {[i.name for i in isos]}. Fetch {VMWARE_TOOLS_X86_URL} "
+                                f"into {d}.")
+    return isos[0]
+
+
+def vmware_tools(version: WindowsVersion) -> dict:
+    """The VMware Tools ISO a build installs from and its sha256 (for base.json)."""
+    iso = vmware_tools_iso(version)
+    return {"iso": str(iso), "sha256": sha256_file(iso)}
 
 
 def display_adapters(guest: Guest) -> str:
@@ -289,12 +321,11 @@ class WindowsPlatform:
     # --- golden image ----------------------------------------------------------------
 
     def _config_iso(self, cfg: Config, dest: Path) -> None:
-        msi = download(OPENSSH_MSI[0], PATHS.cache / "images" / OPENSSH_MSI[0].rsplit("/", 1)[1],
-                       sha256=OPENSSH_MSI[1])
+        name, sha = OPENSSH_MSI[self.version.arch]
+        msi = download(OPENSSH_RELEASE + name, PATHS.cache / "images" / name, sha256=sha)
         with tempfile.TemporaryDirectory() as tmp:
             t = Path(tmp)
-            xml = (GUEST_FILES / "autounattend.xml").read_text().replace("{{PASSWORD}}", cfg.windows_password)
-            (t / "autounattend.xml").write_text(xml)
+            (t / "autounattend.xml").write_text(autounattend(self.version, cfg.windows_password))
             shutil.copyfile(GUEST_FILES / "qa-firstlogon.ps1", t / "qa-firstlogon.ps1")
             shutil.copyfile(PATHS.ssh_key.with_suffix(".pub"), t / "authorized_keys")
             shutil.copyfile(msi, t / msi.name)
@@ -308,14 +339,15 @@ class WindowsPlatform:
         install is already on the VM's disk (an earlier build stopped after it): boot it and
         carry on from waiting for sshd."""
         iso, iso_sha = windows_iso(self.version)
-        tools = vmware_tools()
+        tools = vmware_tools(self.version)
+        tools_iso = Path(tools["iso"])
         if resume:
             d = PATHS.vm_dir(self.name)
             config_iso = d / "config.iso"
             for f in (d / DISK, config_iso):
                 if not f.exists():
                     raise FileNotFoundError(f"--resume needs {f} from an earlier build")
-            spec = self._spec(cds=[config_iso, VMWARE_TOOLS_ISO], usb=False)
+            spec = self._spec(cds=[config_iso, tools_iso], usb=False)
             if vmx_path(spec, d).exists() and GOLDEN in Vm(vmx_path(spec, d), spec).snapshots():
                 raise FileExistsError(f"{d} is already a finished golden image; pass --force to rebuild it")
         else:
@@ -324,7 +356,7 @@ class WindowsPlatform:
             config_iso = d / "config.iso"
             self._config_iso(cfg, config_iso)
             vdiskmanager("-c", "-s", DISK_SIZE, "-a", "lsilogic", "-t", "0", str(d / DISK))
-            spec = self._spec(cds=[boot_iso, config_iso, VMWARE_TOOLS_ISO], usb=False)
+            spec = self._spec(cds=[boot_iso, config_iso, tools_iso], usb=False)
         workdir = d / "build"
         workdir.mkdir(exist_ok=True)
         vm = Vm(write_vmx(cfg, spec, d), spec)
@@ -360,7 +392,7 @@ class WindowsPlatform:
         run_vm.snapshot(GOLDEN)
         (d / "base.json").write_text(json.dumps({
             "platform": self.name, "iso": iso.name, "iso_sha256": iso_sha,
-            "openssh_msi": OPENSSH_MSI[0], "vmware_tools": tools,
+            "openssh_msi": OPENSSH_MSI[self.version.arch][0], "vmware_tools": tools,
             "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }, indent=2) + "\n")
         log(f"{self.name}: golden image ready in {d} (snapshot {GOLDEN!r})")
@@ -480,6 +512,12 @@ class WindowsPlatform:
         vm.screendump(workdir / "desktop.png")
 
 
+def pe_machine_cmd(exe: str) -> str:
+    """Prints the machine field of an exe's PE header in hex: 8664 for x64, 14c for x86."""
+    return (f"$f = [IO.File]::OpenRead({ps_quote(exe)}); $b = New-Object byte[] 4096; [void]$f.Read($b, 0, 4096); "
+            "$f.Close(); '{0:x}' -f [BitConverter]::ToUInt16($b, [BitConverter]::ToInt32($b, 0x3c) + 4)")
+
+
 def _device_status(guest: Guest) -> str:
     return guest.run(
         "Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'USB\\VID_03EB*' | "
@@ -512,6 +550,11 @@ class WindowsTarget:
         for f in ("labrador.exe", "labrador-cli.exe"):
             r = guest.run(p.file_exists_cmd(win_join(APP_DIR, f)), timeout=SLOW, check=False)
             checks.require(f"file.{f}", f"{f} installed", r.returncode == 0)
+            # The installer carries an x64 and an x86 build of each and picks the host's.
+            machine = guest.run(pe_machine_cmd(win_join(APP_DIR, f)), timeout=SLOW).stdout.strip()
+            want = PE_MACHINE[p.version.arch]
+            checks.record(f"arch.{f}", f"{f} is the {p.version.arch} build", machine == want,
+                          f"PE machine {machine}, expected {want}")
         # As on macOS: any variant-3 image; the --auto-qa firmware test checks it is the right one.
         r = guest.run(f"(Get-ChildItem {ps_quote(win_join(APP_DIR, 'assets', 'firmware'))} "
                       f"-Filter 'labrafirm_*_03.hex').Name", timeout=SLOW, check=False)

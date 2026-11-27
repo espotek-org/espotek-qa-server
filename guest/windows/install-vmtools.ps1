@@ -1,5 +1,6 @@
-# Installs VMware Tools from the tools CD (Fusion's own isoimages/x86_x64/windows.iso,
-# attached by `qa vm build windows`), for its SVGA 3D display driver: without it the VM
+# Installs VMware Tools from the tools CD (Fusion's own isoimages/x86_x64/windows.iso for
+# 64-bit guests, VMware Tools 12.4.5's ISO for 32-bit ones, attached by `qa vm build
+# <platform>`), for its SVGA 3D display driver: without it the VM
 # has only the Basic Display Adapter, whose OpenGL is 1.1 and far short of the app's 3.2.
 # Run over ssh, elevated. Windows needs a reboot afterwards.
 $ErrorActionPreference = 'Stop'
@@ -13,7 +14,10 @@ if ($cds.Count -ne 1) {
     throw "expected one CD labelled 'VMware Tools', found: $all"
 }
 $drive = "$($cds[0].DriveLetter):"
-$setup = if (Test-Path "$drive\setup64.exe") { "$drive\setup64.exe" } else { "$drive\setup.exe" }
+# Fusion's bundled tools (64-bit only since 12.5) have a single setup.exe; 12.4.5's ISO, for
+# 32-bit guests, has setup.exe for 32-bit Windows and setup64.exe for 64-bit.
+$setup = if ([Environment]::Is64BitOperatingSystem -and (Test-Path "$drive\setup64.exe")) { "$drive\setup64.exe" } `
+         else { "$drive\setup.exe" }
 $sig = Get-AuthenticodeSignature $setup
 Write-Output "vmtools: $setup, signature $($sig.Status) by $($sig.SignerCertificate.Subject)"
 if ($sig.Status -ne 'Valid') { throw "VMware Tools setup is not validly signed: $($sig.Status)" }
