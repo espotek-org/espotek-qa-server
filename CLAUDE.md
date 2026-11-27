@@ -357,8 +357,29 @@ labrador repo. The server depends only on this:
 
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,
-path safety) and the report merge. End-to-end behaviour is only proven
-by a real run on the tester.
+path safety, and a crawl of every link on every page of a results tree
+shaped like the tester's output), the report merge, closing abandoned runs
+and the cache pruning. End-to-end behaviour is only proven by a real run on
+the tester, and the live site by `uv run scripts/check_site.py
+https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
+
+### Deploying to the tester
+- Deploy committed code only, and only through `bootstrap.sh`: from a
+  checkout on the tester, `./bootstrap.sh --skip-vms` (it's idempotent);
+  from a dev Mac on the tester's LAN, `git archive HEAD | ssh <tester> 'tar
+  -x -C ~/git/espotek-qa-server'` and then run bootstrap.sh there. Then run
+  `scripts/check_site.py`. Never copy single files into
+  `/Users/Shared/espotek-qa/app`: until 2026-11-28 that was how changes
+  went out, nothing restarted the results site, and for four days it
+  served 24 Nov templates.
+- bootstrap.sh restarts the results site every time and refuses to replace
+  the app while a QA run, image build or VM shell holds the run or VM lock.
+- For experiments, narrow a run with `qa run --targets ...`. Never narrow
+  `[run] platforms` in the tester's config.toml: from 24 to 28 Nov 2026 it
+  was left at `["macos"]`, and every scheduled release test ran macOS alone.
+- Every `qa run` and `qa poll` first closes runs whose process died (shown as
+  errors, with when the tester last wrote to them), and every run deletes
+  cached release assets no run has used for 7 days.
 
 ## Conventions
 - Python via **uv** only (`uv run`, `uv add`, `uv sync`), never pip or python
