@@ -1,14 +1,22 @@
-"""Linux guest: Ubuntu 24.04 LTS cloud image, provisioned once by cloud-init into
-a golden image with an auto-login X session (openbox) and OpenGL from Mesa's
-driver for the VM's SVGA3D adapter."""
+"""Linux guests, each provisioned once by cloud-init into a golden image with an auto-login
+X session (openbox) and OpenGL from Mesa's driver for the VM's SVGA3D adapter:
+
+- linux: Ubuntu 24.04 LTS (x86_64), from its cloud image.
+- linux-i386: Debian 12 (32-bit x86), installed from its netinst ISO by a preseeded run of
+  the Debian installer. No current distribution publishes i386 cloud images, Ubuntu's last
+  i386 release (18.04) has an older glibc than the app's floor (2.31), and Debian 13 dropped
+  its i386 installer, so Debian 12 is the newest mainstream 32-bit x86 distribution."""
 
 from __future__ import annotations
 
 import json
+import secrets
 import shlex
+import shutil
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,36 +25,83 @@ import httpx
 from ..checks import Checks
 from ..config import PATHS, Config, log
 from ..download import download
-from ..fusion import DISK, GOLDEN, Vm, VmSpec, vdiskmanager, vmx_path, write_vmx
+from ..fusion import DISK, GOLDEN, DistinctScreens, Vm, VmSpec, vdiskmanager, vmx_path, write_vmx
 from ..guest import Guest
 from ..session import vm_session
 from . import Installed, prepare_vm_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-IMAGE_DIR_URL = "https://cloud-images.ubuntu.com/noble/current"
-IMAGE_NAME = "noble-server-cloudimg-amd64.vmdk"
 DISK_SIZE = "40GB"
 STAGE = "qa-run"
+# Both Linux VMs use this MAC and VNC port: only one VM runs at a time (the VM lock).
 MAC = "00:50:56:3a:00:01"
 VNC_PORT = 5911
+XORRISO = Path("/opt/local/bin/xorriso")  # MacPorts, installed by bootstrap.sh
 
 
-def _image_sha256() -> str:
-    sums = httpx.get(f"{IMAGE_DIR_URL}/SHA256SUMS", timeout=30, follow_redirects=True)
+@dataclass(frozen=True)
+class LinuxImage:
+    """A Linux distribution under test: its platform name, Fusion's guest OS id, the release
+    assets' architecture (Labrador-for-Linux-<arch>.deb), where its image and the image's
+    SHA256SUMS are (a .vmdk cloud image, or a .iso the Debian installer runs from), and the
+    names that differ between distributions in guest/linux/user-data."""
+    name: str
+    guest_os: str
+    arch: str
+    image_dir_url: str
+    image_name: str
+    fuse2_package: str
+    auto_upgrade_units: str
+
+
+UBUNTU_X86_64 = LinuxImage("linux", "ubuntu-64", "x86_64", "https://cloud-images.ubuntu.com/noble/current",
+                           "noble-server-cloudimg-amd64.vmdk", "libfuse2t64",
+                           "unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer")
+DEBIAN_I386 = LinuxImage("linux-i386", "debian12", "i386",
+                         "https://cdimage.debian.org/cdimage/archive/12.15.0/i386/iso-cd",
+                         "debian-12.15.0-i386-netinst.iso", "libfuse2", "apt-daily.timer apt-daily-upgrade.timer")
+
+
+def _image_sha256(image: LinuxImage) -> str:
+    sums = httpx.get(f"{image.image_dir_url}/SHA256SUMS", timeout=30, follow_redirects=True)
     sums.raise_for_status()
     for line in sums.text.splitlines():
         digest, name = line.split(maxsplit=1)
-        if name.lstrip("*") == IMAGE_NAME:
+        if name.lstrip("*") == image.image_name:
             return digest
-    raise ValueError(f"{IMAGE_NAME} not listed in {IMAGE_DIR_URL}/SHA256SUMS")
+    raise ValueError(f"{image.image_name} not listed in {image.image_dir_url}/SHA256SUMS")
 
 
-def _seed_iso(dest: Path) -> None:
-    pubkey = PATHS.ssh_key.with_suffix(".pub").read_text().strip()
-    user_data = (REPO_ROOT / "guest" / "linux" / "user-data").read_text().replace("{{SSH_PUBKEY}}", pubkey)
+def user_data(image: LinuxImage, pubkey: str) -> str:
+    return ((REPO_ROOT / "guest" / "linux" / "user-data").read_text()
+            .replace("{{SSH_PUBKEY}}", pubkey)
+            .replace("{{FUSE2_PACKAGE}}", image.fuse2_package)
+            .replace("{{AUTO_UPGRADE_UNITS}}", image.auto_upgrade_units))
+
+
+def _install_iso(netinst: Path, dest: Path) -> None:
+    """The Debian netinst ISO with guest/linux-i386's preseed.cfg added and its UEFI boot menu
+    replaced by one that starts the installer on it. The root password is random and kept
+    nowhere: cloud-init creates the qa account and nothing logs in as root."""
+    files = REPO_ROOT / "guest" / "linux-i386"
+    preseed = (files / "preseed.cfg").read_text().replace("{{ROOT_PASSWORD}}", secrets.token_urlsafe(24))
     with tempfile.TemporaryDirectory() as tmp:
         t = Path(tmp)
-        (t / "user-data").write_text(user_data)
+        (t / "preseed.cfg").write_text(preseed)
+        shutil.copyfile(files / "grub.cfg", t / "grub.cfg")
+        dest.unlink(missing_ok=True)
+        subprocess.run([str(XORRISO), "-indev", str(netinst), "-outdev", str(dest),
+                        "-map", str(t / "preseed.cfg"), "/preseed.cfg",
+                        "-map", str(t / "grub.cfg"), "/boot/grub/grub.cfg",
+                        "-boot_image", "any", "replay"], check=True, capture_output=True)
+
+
+def _seed_iso(image: LinuxImage, dest: Path) -> None:
+    pubkey = PATHS.ssh_key.with_suffix(".pub").read_text().strip()
+    user_data_text = user_data(image, pubkey)
+    with tempfile.TemporaryDirectory() as tmp:
+        t = Path(tmp)
+        (t / "user-data").write_text(user_data_text)
         (t / "meta-data").write_text(f"instance-id: qa-linux-{int(time.time())}\nlocal-hostname: qa-linux\n")
         if dest.exists():
             dest.unlink()
@@ -58,10 +113,13 @@ def _seed_iso(dest: Path) -> None:
 
 
 class LinuxPlatform:
-    name = "linux"
     command_timeout_s = 60.0
     has_image = True  # a golden VM image built by `qa vm build`
     boot_timeout_s = 300.0
+
+    def __init__(self, image: LinuxImage):
+        self.image = image
+        self.name = image.name
 
     def stage_dir(self) -> str:
         return STAGE
@@ -82,7 +140,7 @@ class LinuxPlatform:
         # UHCI: on Fusion's emulated xHCI the guest's xhci_hcd fell out of step with the
         # controller under sustained iso6 ("TRB DMA ptr not part of current TD", then a full
         # event ring) until the stream stopped for good (FINDINGS.md).
-        return VmSpec(name="qa-linux", guest_os="ubuntu-64", nic="vmxnet3", mac=MAC, vnc_port=VNC_PORT,
+        return VmSpec(name="qa-linux", guest_os=self.image.guest_os, nic="vmxnet3", mac=MAC, vnc_port=VNC_PORT,
                       usb_controller="uhci", cds=cds, usb_passthrough=usb)
 
     def vm(self, cfg: Config) -> Vm:
@@ -97,31 +155,38 @@ class LinuxPlatform:
         if resume:
             raise ValueError("linux builds take minutes; there is nothing to resume, just rebuild")
         d = prepare_vm_dir(self, cfg, force=force)
-        sha = _image_sha256()
-        image = download(f"{IMAGE_DIR_URL}/{IMAGE_NAME}", PATHS.cache / "images" / IMAGE_NAME, sha256=sha)
-        log("linux: converting the cloud image to a growable disk")
-        vdiskmanager("-r", str(image), "-t", "0", str(d / DISK))
-        vdiskmanager("-x", DISK_SIZE, str(d / DISK))
+        sha = _image_sha256(self.image)
+        image = download(f"{self.image.image_dir_url}/{self.image.image_name}",
+                         PATHS.cache / "images" / self.image.image_name, sha256=sha)
+        if image.suffix == ".vmdk":
+            log(f"{self.name}: converting the cloud image to a growable disk")
+            vdiskmanager("-r", str(image), "-t", "0", str(d / DISK))
+            vdiskmanager("-x", DISK_SIZE, str(d / DISK))
+        elif image.suffix == ".iso":
+            self._install_from_netinst(cfg, image, d)
+        else:
+            raise ValueError(f"{self.name}: no way to make a disk from {image.name}")
         seed = d / "seed.iso"
-        _seed_iso(seed)
+        _seed_iso(self.image, seed)
         spec = self._spec(cds=[seed], usb=False)
         vm = Vm(write_vmx(cfg, spec, d), spec)
         vm.start()
         try:
             g = Guest(self.name, vm.wait_ip(1800))
             g.wait_ssh(1800, alive=vm.running)
-            log("linux: waiting for cloud-init to finish provisioning (package installs take a while)")
+            log(f"{self.name}: waiting for cloud-init to finish provisioning (package installs take a while)")
             status = g.run("cloud-init status --wait --long", timeout=5400, check=False, log_to=d / "provision.log")
             if status.returncode != 0:
                 g.run("sudo cat /var/log/cloud-init-output.log", timeout=60, check=False, log_to=d / "provision.log")
-                raise RuntimeError(f"linux: cloud-init failed (exit {status.returncode}); see {d / 'provision.log'}")
+                raise RuntimeError(f"{self.name}: cloud-init failed (exit {status.returncode}); "
+                                   f"see {d / 'provision.log'}")
             # Later boots have no seed; stop cloud-init looking for one.
             g.run("sudo touch /etc/cloud/cloud-init.disabled", timeout=60)
             self._verify_desktop(g, vm, d)
-            log("linux: shutting down the golden image")
+            log(f"{self.name}: shutting down the golden image")
             g.run("sudo systemctl poweroff", timeout=60, check=False)
             if not vm.wait_exit(300):
-                raise TimeoutError("linux: guest did not power off")
+                raise TimeoutError(f"{self.name}: guest did not power off")
         finally:
             if vm.running():
                 vm.stop()
@@ -131,11 +196,43 @@ class LinuxPlatform:
         run_vm.snapshot(GOLDEN)
         (d / "base.json").write_text(json.dumps({
             "platform": self.name,
-            "image": IMAGE_NAME,
+            "image": self.image.image_name,
             "image_sha256": sha,
             "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }, indent=2) + "\n")
-        log(f"linux: golden image ready in {d} (snapshot {GOLDEN!r})")
+        log(f"{self.name}: golden image ready in {d} (snapshot {GOLDEN!r})")
+
+    def _install_from_netinst(self, cfg: Config, netinst: Path, d: Path) -> None:
+        """Run the Debian installer, preseeded, onto a new disk. The installer powers the VM off
+        when it has finished; every distinct screen on the way is kept in d/install."""
+        install_iso = d / "install.iso"
+        _install_iso(netinst, install_iso)
+        vdiskmanager("-c", "-s", DISK_SIZE, "-a", "lsilogic", "-t", "0", str(d / DISK))
+        spec = self._spec(cds=[install_iso], usb=False)
+        vm = Vm(write_vmx(cfg, spec, d), spec)
+        (d / "install").mkdir()
+        screens = DistinctScreens(vm, d / "install")
+        vm.start()
+        log(f"{self.name}: unattended Debian install running; VNC on 127.0.0.1:{VNC_PORT} to watch")
+        t0 = time.monotonic()
+        last_log = 0.0
+        try:
+            while vm.running():
+                elapsed = time.monotonic() - t0
+                screens.take(elapsed)
+                if elapsed - last_log >= 60:
+                    last_log = elapsed
+                    log(f"{self.name}: installing, {elapsed / 60:.0f} min, {screens.count} distinct screens "
+                        f"in {d / 'install'}")
+                if elapsed > 2 * 3600:
+                    raise TimeoutError(f"{self.name}: the installer was still running after 2 h; "
+                                       f"screens in {d / 'install'}")
+                time.sleep(5)
+        finally:
+            if vm.running():
+                vm.stop()
+        log(f"{self.name}: installer finished after {(time.monotonic() - t0) / 60:.0f} min")
+        install_iso.unlink()
 
     def _verify_desktop(self, g: Guest, vm: Vm, workdir: Path) -> None:
         g.run("sudo systemctl restart lightdm", timeout=60)
@@ -145,11 +242,11 @@ class LinuxPlatform:
             if probe.returncode == 0:
                 break
             if time.monotonic() > deadline:
-                raise RuntimeError(f"linux: auto-login X session never came up: {probe.stderr[-500:]}")
+                raise RuntimeError(f"{self.name}: auto-login X session never came up: {probe.stderr[-500:]}")
             time.sleep(5)
         (workdir / "glxinfo.txt").write_text(probe.stdout)
         if "OpenGL core profile version string: 4." not in probe.stdout:
-            raise RuntimeError(f"linux: expected a GL 4.x core profile, got:\n{probe.stdout}")
+            raise RuntimeError(f"{self.name}: expected a GL 4.x core profile, got:\n{probe.stdout}")
         vm.screendump(workdir / "desktop.png")
 
     # --- running --auto-qa ----------------------------------------------------
@@ -187,12 +284,17 @@ def _lsusb_has_board(guest: Guest) -> tuple[bool, str]:
     return r.returncode == 0 and "03eb:" in r.stdout, r.stdout.strip()
 
 
-class LinuxDebTarget:
-    id = "linux-deb"
-    asset_name = "Labrador-for-Linux-x86_64.deb"
+def _target_id(kind: str, platform: LinuxPlatform) -> str:
+    # The x86_64 targets keep the ids they had before there was another architecture.
+    arch = platform.image.arch
+    return f"linux-{kind}" if arch == "x86_64" else f"linux-{kind}-{arch}"
 
+
+class LinuxDebTarget:
     def __init__(self, platform: LinuxPlatform):
         self.platform = platform
+        self.id = _target_id("deb", platform)
+        self.asset_name = f"Labrador-for-Linux-{platform.image.arch}.deb"
 
     def install(self, guest: Guest, asset: Path, checks: Checks, log_to: Path, snap) -> Installed:
         ok, usb = _lsusb_has_board(guest)
@@ -257,11 +359,10 @@ class LinuxDebTarget:
 
 
 class LinuxAppImageTarget:
-    id = "linux-appimage"
-    asset_name = "Labrador-for-Linux-x86_64.AppImage"
-
     def __init__(self, platform: LinuxPlatform):
         self.platform = platform
+        self.id = _target_id("appimage", platform)
+        self.asset_name = f"Labrador-for-Linux-{platform.image.arch}.AppImage"
 
     def install(self, guest: Guest, asset: Path, checks: Checks, log_to: Path, snap) -> Installed:
         ok, usb = _lsusb_has_board(guest)

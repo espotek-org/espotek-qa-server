@@ -11,6 +11,7 @@ needs VMware Tools in the guest.
 from __future__ import annotations
 
 import calendar
+import hashlib
 import re
 import socket
 import struct
@@ -138,6 +139,27 @@ def _vmrun(vmdir: Path, *args: str, timeout: float = 300) -> str:
     if r.returncode != 0:
         raise RuntimeError(f"vmrun {' '.join(args)} exited {r.returncode}: {text.strip()[-1000:]}")
     return text
+
+
+class DistinctScreens:
+    """Every distinct screen of a VM among those take() samples, saved as
+    install-<n>-<seconds>s.png, so a screen that is up for seconds (a blue screen before an
+    automatic restart, an installer's error) is kept."""
+
+    def __init__(self, vm: "Vm", d: Path):
+        self.vm = vm
+        self.dir = d
+        self.count = 0
+        self._last = ""
+
+    def take(self, elapsed: float) -> None:
+        tmp = self.dir / "screen.tmp.png"
+        self.vm.screendump(tmp)
+        digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
+        if digest != self._last:
+            tmp.rename(self.dir / f"install-{self.count:04d}-{elapsed:05.0f}s.png")
+            self.count += 1
+            self._last = digest
 
 
 @contextmanager

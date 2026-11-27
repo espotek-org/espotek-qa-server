@@ -1,6 +1,8 @@
 #cloud-config
-# Golden image provisioning for the Linux QA guest (Ubuntu 24.04 cloud image).
-# {{SSH_PUBKEY}} is filled in by `qa vm build linux`.
+# Golden image provisioning for the Linux QA guests: linux (Ubuntu 24.04 cloud image) and
+# linux-i386 (Debian 12, installed from its netinst ISO). `qa vm build <platform>` fills in
+# the host's ssh key and the package and unit names that differ between the two
+# (LinuxImage in platforms/linux.py).
 hostname: qa-linux
 users:
   - name: qa
@@ -31,7 +33,7 @@ packages:
   # (The .deb's own dependencies are checked separately, by the dep-closure check.)
   - libopengl0
   # AppImages need FUSE 2.
-  - libfuse2t64
+  - {{FUSE2_PACKAGE}}
   - usbutils
   - curl
   # The runner snapshots --auto-qa's output with rsync before copying it (runner.pull_output).
@@ -58,6 +60,6 @@ write_files:
       xset s off -dpms
       xsetroot -solid '#2f4858'
 runcmd:
-  - systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer
+  - systemctl disable --now {{AUTO_UPGRADE_UNITS}}
   - systemctl set-default graphical.target
   - systemctl start lightdm

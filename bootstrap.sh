@@ -75,6 +75,10 @@ step "cloudflared from MacPorts"
 sudo /opt/local/bin/port -N install cloudflared
 /opt/local/bin/cloudflared --version
 
+step "xorriso from MacPorts (remasters the Debian installer ISO for linux-i386's golden image)"
+sudo /opt/local/bin/port -N install xorriso
+/opt/local/bin/xorriso -version | head -1
+
 step "VMware Fusion (runs the Linux and Windows VMs)"
 FUSION="/Applications/VMware Fusion.app"
 [ -x "$FUSION/Contents/Library/vmrun" ] || die "VMware Fusion isn't installed. It's free for any use but sits behind a Broadcom login: download it in a browser, install it, open it once from the Dock, then rerun bootstrap.sh"

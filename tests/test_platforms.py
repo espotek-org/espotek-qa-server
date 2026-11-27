@@ -29,3 +29,19 @@ def test_32_bit_tools_must_be_put_in_the_cache_by_hand(tmp_path: Path, monkeypat
     iso.write_bytes(b"x")
     assert windows.vmware_tools_iso(WINDOWS_10_X86) == iso
     assert windows.vmware_tools_iso(WINDOWS_10).name == "windows.iso"
+
+
+def test_linux_targets_per_architecture():
+    from espotek_qa.platforms.registry import TARGETS
+
+    assert TARGETS["linux-deb"].asset_name == "Labrador-for-Linux-x86_64.deb"
+    assert TARGETS["linux-appimage-i386"].asset_name == "Labrador-for-Linux-i386.AppImage"
+    assert TARGETS["linux-deb-i386"].platform.name == "linux-i386"
+
+
+@pytest.mark.parametrize("name", ["UBUNTU_X86_64", "DEBIAN_I386"])
+def test_user_data_is_filled_in_for_each_distribution(name):
+    from espotek_qa.platforms import linux
+
+    text = linux.user_data(getattr(linux, name), "ssh-ed25519 AAAA qa")
+    assert "{{" not in text and "ssh-ed25519 AAAA qa" in text

@@ -6,7 +6,6 @@ because programs started from an ssh session have no visible desktop."""
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import shutil
 import subprocess
@@ -21,7 +20,7 @@ from ..config import PATHS, Config, log
 from ..diskimage import attached
 from ..download import download, sha256_file
 from ..guest import Guest
-from ..fusion import DISK, FUSION_LIB, GOLDEN, Vm, VmSpec, vdiskmanager, vmx_path, write_vmx
+from ..fusion import DISK, FUSION_LIB, GOLDEN, DistinctScreens, Vm, VmSpec, vdiskmanager, vmx_path, write_vmx
 from ..session import vm_session
 from . import Installed, prepare_vm_dir
 
@@ -403,19 +402,12 @@ class WindowsPlatform:
         address is whatever DHCP last gave its MAC during this boot (Setup asks too)."""
         t0 = time.monotonic()
         last_probe = last_log = 0.0
-        last_hash = ""
-        frames = 0
+        screens = DistinctScreens(vm, workdir)
         while True:
             if not vm.running():
                 raise RuntimeError(f"{self.name}: VM stopped during install; screens in {workdir}")
             elapsed = time.monotonic() - t0
-            tmp = workdir / "screen.tmp.png"
-            vm.screendump(tmp)
-            digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
-            if digest != last_hash:
-                tmp.rename(workdir / f"install-{frames:04d}-{elapsed:05.0f}s.png")
-                frames += 1
-                last_hash = digest
+            screens.take(elapsed)
             if elapsed - last_probe >= 30:
                 last_probe = elapsed
                 ip = vm.ip_or_none()
@@ -426,7 +418,7 @@ class WindowsPlatform:
                         return g
             if elapsed - last_log >= 60:
                 last_log = elapsed
-                log(f"{self.name}: installing, {elapsed / 60:.0f} min, {frames} distinct screens in {workdir}")
+                log(f"{self.name}: installing, {elapsed / 60:.0f} min, {screens.count} distinct screens in {workdir}")
             if elapsed > 3 * 3600:
                 raise TimeoutError(f"{self.name}: no ssh 3 h into the install")
             time.sleep(5)
