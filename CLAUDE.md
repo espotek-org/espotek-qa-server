@@ -368,3 +368,29 @@ by a real run on the tester.
 - One path, no fallbacks: no "if new thing configured, else old way" branches.
 - Long-running commands print progress (phase, counts, elapsed).
 - Default branch is `master`.
+
+## Commits in this repo (owner's decision, 2026-11-28)
+This is an AI-led project, so in **this repo** agents commit as they go
+without asking first. This overrides the global rule that a commit needs the
+owner's explicit request each time. It covers commits only, with these
+conditions:
+- Commit each coherent change on its own once `uv run pytest` passes: a fix,
+  a feature, a findings write-up. Don't let work pile up uncommitted, and
+  don't commit a half-done change that would break the tester if deployed.
+- Stage only your own hunks. Other agents (Codex, another Claude session) can
+  be editing the same tree, so check `git diff` per file before staging, and
+  never `git add -A` or take an untracked file you didn't create.
+- The repo is **public**. Before every commit, read the staged diff
+  (`git diff --cached`) for secrets, passwords, tokens, tunnel credentials,
+  host-specific addresses (LAN or tailnet IPs and hostnames), account names
+  and personal email addresses. `config.toml`, `secrets/` and anything under
+  `/Users/Shared/espotek-qa` other than the app never go in.
+- Pushing to `origin` (espotek-org/espotek-qa-server) is publishing and still
+  needs the owner's word, as do tags, releases and history rewrites (amend,
+  rebase, force-push) of anything already pushed.
+- Committing doesn't deploy. The tester runs what `bootstrap.sh` copies to
+  `/Users/Shared/espotek-qa/app`; deploying there is a separate step.
+- This applies to this repo only. Changes to espotek-org/labrador keep their
+  own rules (bot PRs for app and firmware fixes, the owner pushes tester and
+  CI changes; see "Services on the tester").
+- Commit messages say what changed and why, in plain sentences.
