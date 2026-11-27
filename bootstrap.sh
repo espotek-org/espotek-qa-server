@@ -104,12 +104,25 @@ touch /Users/Shared/labrador-board.lock
 chmod 666 /Users/Shared/labrador-board.lock
 
 step "Deploy this checkout to $QA_HOME/app"
-rsync -a --delete --exclude .git --exclude .venv --exclude __pycache__ --exclude config.toml \
-  "$REPO_DIR"/ "$QA_HOME/app/"
-chmod -R go+rX "$QA_HOME/app"
-(cd "$QA_HOME/app" && UV_PYTHON_INSTALL_DIR="$QA_HOME/python" UV_CACHE_DIR="$QA_HOME/cache/uv" \
-  /usr/local/bin/uv sync --quiet --python 3.12)
-chmod -R go+rX "$QA_HOME/app/.venv" "$QA_HOME/python"
+# A QA run, an image build or a VM shell runs the code in $QA_HOME/app, so the deploy holds the
+# run and VM locks (the ones the runner takes, flock(2) like Python's fcntl.flock) while it
+# replaces it, and stops if either is held. macOS has no flock(1), so perl takes them.
+export QA_HOME REPO_DIR
+perl -MFcntl=:flock -e '
+  for my $path (@ARGV[0, 1]) {
+    open(my $fh, ">>", $path) or die "$path: $!\n";
+    flock($fh, LOCK_EX | LOCK_NB) or die "bootstrap: error: $path is held: a QA run, image build or VM shell is using the deployed app; rerun once it has finished\n";
+    push @held, $fh;
+  }
+  exit(system(@ARGV[2 .. $#ARGV]) == 0 ? 0 : 1);
+' "$QA_HOME/state/run.lock" "$QA_HOME/state/vm.lock" bash -euo pipefail -c '
+  rsync -a --delete --exclude .git --exclude .venv --exclude __pycache__ --exclude .pytest_cache \
+    --exclude config.toml "$REPO_DIR"/ "$QA_HOME/app/"
+  chmod -R go+rX "$QA_HOME/app"
+  (cd "$QA_HOME/app" && UV_PYTHON_INSTALL_DIR="$QA_HOME/python" UV_CACHE_DIR="$QA_HOME/cache/uv" \
+    /usr/local/bin/uv sync --quiet --python 3.12)
+  chmod -R go+rX "$QA_HOME/app/.venv" "$QA_HOME/python"
+'
 sudo ln -sf "$QA_HOME/app/.venv/bin/qa" /usr/local/bin/qa
 
 step "SSH key the runner uses to reach its VMs"
