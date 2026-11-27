@@ -363,9 +363,32 @@ class Screens:
         write_json(self.dir / "index.json", {"screens": self.items})
 
 
+def close_abandoned_runs() -> None:
+    """Finish the record of any run whose process ended without finishing it (a reboot, a
+    power cut, a killed `qa run`), which would otherwise show as running for good. Only the
+    holder of the run lock writes runs, so call this holding it: every run still marked as
+    running then is one nobody is going to finish."""
+    for f in sorted(PATHS.results.glob("*/run.json")):
+        summary = json.loads(f.read_text())
+        if summary["status"] == "done":
+            continue
+        last_write = max(p.stat().st_mtime for p in f.parent.rglob("*"))
+        stopped = datetime.fromtimestamp(last_write, UTC).isoformat(timespec="seconds")
+        message = (f"the tester stopped during this run (its last write was at {stopped}) and never finished "
+                   "this target; whatever it recorded before then is kept")
+        for entry in summary["targets"]:
+            if entry["status"] != "done":
+                entry.update(status="done", result="error", message=message, finished_at=stopped)
+        summary.update(status="done", result="fail", finished_at=stopped)
+        write_json(f, summary)
+        log(f"run {summary['run_id']}: closed, abandoned since {stopped}")
+    update_index()
+
+
 def run_release(cfg: Config, release: Release, *, target_ids: list[str] | None) -> Run:
     targets = targets_for(cfg, target_ids)
     with flock(PATHS.run_lock, "run"):
+        close_abandoned_runs()
         run = Run(cfg, release, targets)
         run.execute()
         return run

@@ -69,3 +69,24 @@ def test_report_completeness_by_schema():
     assert report_complete({"schema_version": 2, "complete": True}) is True
     with pytest.raises(ValueError):
         report_complete({"schema_version": 3})
+
+
+def test_a_run_whose_process_died_is_closed(tmp_path: Path, monkeypatch):
+    from espotek_qa import runner
+    from espotek_qa.config import Paths
+
+    monkeypatch.setattr(runner, "PATHS", Paths(tmp_path))
+    run = tmp_path / "results" / "r1"
+    (run / "linux-deb").mkdir(parents=True)
+    target = {"id": "linux-deb", "result": None, "counts": None, "message": ""}
+    (run / "run.json").write_text(json.dumps({
+        "run_id": "r1", "status": "running", "result": None, "started_at": "s", "finished_at": None,
+        "release": {"commit": "c" * 40, "tag": "t"},
+        "targets": [target | {"status": "running"}, target | {"id": "macos", "status": "pending"}]}))
+    runner.close_abandoned_runs()
+    s = json.loads((run / "run.json").read_text())
+    assert s["status"] == "done" and s["result"] == "fail"
+    assert [(t["status"], t["result"]) for t in s["targets"]] == [("done", "error"), ("done", "error")]
+    assert "the tester stopped during this run" in s["targets"][0]["message"]
+    index = json.loads((tmp_path / "results" / "index.json").read_text())
+    assert index["runs"][0]["status"] == "done"

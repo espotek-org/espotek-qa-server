@@ -28,10 +28,13 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 def cmd_poll(args: argparse.Namespace) -> int:
     """Test the release if it changed since the last tested one (launchd runs this)."""
+    from .locks import flock
     from .release import fetch_release
-    from .runner import run_release, write_json
+    from .runner import close_abandoned_runs, run_release, write_json
 
     cfg = load_config()
+    with flock(PATHS.run_lock, "run"):
+        close_abandoned_runs()
     release = fetch_release(cfg.release_repo, cfg.release_tag)
     state_file = PATHS.state / "last_tested.json"
     if state_file.exists() and json.loads(state_file.read_text())["fingerprint"] == release.fingerprint:
