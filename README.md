@@ -29,7 +29,7 @@ What it does, in order (rerunning it is safe and is how you deploy changes):
 
 1. Turns sleep off and enables restart after power loss.
 2. Installs the Xcode Command Line Tools, then MacPorts (Homebrew no longer
-   installs on Intel Macs), then `cloudflared` from MacPorts, and checks that
+   installs on Intel Macs), then `cloudflared` and `xorriso` from MacPorts, and checks that
    VMware Fusion is installed, signed by VMware and set up.
 3. Installs uv (for this server's own Python), copies this checkout to `/Users/Shared/espotek-qa/app`, and
    links `qa` into `/usr/local/bin`.
@@ -40,20 +40,36 @@ What it does, in order (rerunning it is safe and is how you deploy changes):
    it the auto-login user (reboot once afterwards).
 7. Installs three launchd services: the results site, the tunnel, and the
    15-minute release poll.
-8. Builds the Linux golden VM image. The Windows image needs an ISO that
+8. Builds the Linux golden VM images. The Windows images need ISOs that
    Microsoft won't serve to scripts, so see below.
+
+### The Linux images
+
+`linux` is Ubuntu 24.04 (x86_64), made from its cloud image. `linux-i386` is
+Debian 12 (32-bit x86): no current distribution publishes i386 cloud images
+and Debian 13 dropped its i386 installer, so the build remasters Debian's
+netinst ISO with xorriso so that it boots straight into a preseeded install
+(`guest/linux-i386`). Both are then provisioned on first boot by the same
+cloud-init config (`guest/linux/user-data`).
 
 ### The Windows images
 
-Windows 10 and Windows 11 are tested separately, each in a golden image of its
-own. Microsoft refuses automated ISO downloads, so get each ISO in a browser
-(x64, English) from <https://www.microsoft.com/software-download/windows10ISO>
+Windows 10, 32-bit Windows 10 and Windows 11 are tested separately, each in a
+golden image of its own. Microsoft refuses automated ISO downloads, so get each
+ISO in a browser (English) from <https://www.microsoft.com/software-download/windows10ISO>
 and <https://www.microsoft.com/software-download/windows11>, and run:
 
 ```sh
-qa vm build windows10 --iso ~/Downloads/<the Windows 10 .iso>
+qa vm build windows10 --iso ~/Downloads/<the Windows 10 x64 .iso>
+qa vm build windows10-x86 --iso ~/Downloads/<the Windows 10 x32 .iso>
 qa vm build windows11 --iso ~/Downloads/<the Windows 11 .iso>
 ```
+
+Fusion bundles VMware Tools only for 64-bit Windows, and VMware Tools 12.5
+dropped 32-bit Windows, so before building `windows10-x86` put 12.4.5's ISO,
+<https://packages.vmware.com/tools/releases/12.4.5/windows/VMware-tools-windows-12.4.5-23787635.iso>,
+in `/Users/Shared/espotek-qa/cache/vmware-tools-x86/`. The build checks the
+signature of its installer in the guest.
 
 The build boots a patched clone of the ISO that skips "Press any key to boot
 from CD or DVD", installs unattended, then provisions OpenSSH, the
@@ -87,10 +103,10 @@ To move the tester to another MacBook, copy
 
 ```sh
 qa run                        # test the current unified-continuous release now
-qa run --targets linux-deb    # just one target (linux-deb, linux-appimage, windows10, windows11, macos)
+qa run --targets linux-deb    # just some targets (qa run --help lists them)
 qa run --qa-release qa/<name> # test a branch's QA release (see below) instead of the published release
 qa poll                       # what launchd runs: test the release if it changed
-qa vm build linux --force     # rebuild a golden image (linux, windows10, windows11)
+qa vm build linux --force     # rebuild a golden image (linux, linux-i386, windows10, windows10-x86, windows11)
 qa vm shell linux             # fresh throwaway session with the board attached, and a shell in it
 ```
 

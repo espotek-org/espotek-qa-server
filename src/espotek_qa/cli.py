@@ -116,7 +116,10 @@ def main() -> None:
     source.add_argument("--qa-release", metavar="BRANCH",
                         help="test the newest successful QA Release run on this branch (e.g. qa/pr470-472) instead "
                              "of a published release; needs secrets/github-token")
-    p.add_argument("--targets", help="comma-separated target ids (default: every target on an enabled platform)")
+    from .platforms.registry import TARGETS
+
+    p.add_argument("--targets", help=f"comma-separated target ids, of {', '.join(TARGETS)} "
+                                     "(default: every target on a platform config.toml enables)")
     p.set_defaults(fn=cmd_run)
 
     p = sub.add_parser("poll", help="test the release if it changed since the last run")
