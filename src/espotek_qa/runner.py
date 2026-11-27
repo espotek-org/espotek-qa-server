@@ -25,7 +25,7 @@ from .config import PATHS, Config, log
 from .diskimage import attached
 from .platforms import Target
 from .platforms.registry import targets_for
-from .release import Release, fetch_asset
+from .release import Release, fetch_asset, prune_release_cache
 from .locks import flock
 from .session import Session
 
@@ -389,6 +389,7 @@ def run_release(cfg: Config, release: Release, *, target_ids: list[str] | None) 
     targets = targets_for(cfg, target_ids)
     with flock(PATHS.run_lock, "run"):
         close_abandoned_runs()
+        prune_release_cache()
         run = Run(cfg, release, targets)
         run.execute()
         return run

@@ -90,3 +90,22 @@ def test_a_run_whose_process_died_is_closed(tmp_path: Path, monkeypatch):
     assert "the tester stopped during this run" in s["targets"][0]["message"]
     index = json.loads((tmp_path / "results" / "index.json").read_text())
     assert index["runs"][0]["status"] == "done"
+
+
+def test_release_cache_keeps_what_runs_used_this_week(tmp_path: Path, monkeypatch):
+    import os
+    import time
+
+    from espotek_qa import release
+    from espotek_qa.config import Paths
+
+    monkeypatch.setattr(release, "PATHS", Paths(tmp_path))
+    old = time.time() - 8 * 86400
+    for entry, used in (("releases/aaaa", old), ("releases/bbbb", time.time()), ("qa-releases/1", old)):
+        f = tmp_path / "cache" / entry / "asset"
+        f.parent.mkdir(parents=True)
+        f.write_bytes(b"x" * 10)
+        os.utime(f, (used, used))
+    release.prune_release_cache()
+    left = sorted(str(p.relative_to(tmp_path / "cache")) for p in (tmp_path / "cache").glob("*/*"))
+    assert left == ["releases/bbbb"]

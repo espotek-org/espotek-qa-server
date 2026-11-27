@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import time
 from pathlib import Path
 
@@ -23,6 +24,7 @@ def download(url: str, dest: Path, *, sha256: str, headers: dict | None = None) 
     """Download url to dest unless dest already has the expected sha256."""
     if dest.exists() and sha256_file(dest) == sha256:
         log(f"cached {dest.name}")
+        os.utime(dest)  # marks it as used, for the cache pruning in release.py
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")

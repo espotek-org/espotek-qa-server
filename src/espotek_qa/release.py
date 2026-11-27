@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import re
 import shutil
+import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -65,6 +66,28 @@ def fetch_release(repo: str, tag: str) -> Release:
             raise ValueError(f"{a['name']}: unexpected digest algorithm {algo}")
         assets[a["name"]] = Asset(a["name"], a["size"], digest, a["updated_at"], a["browser_download_url"])
     return Release(repo, tag, d["name"], commit, d["published_at"], assets)
+
+
+# Release assets are about 300 MB a release and the poll tests every release, so the cache keeps
+# what a run used in the last week and nothing older (it held 6 GB after five days on air).
+# Everything in it is a download verified against GitHub's digest, so a re-test fetches it again.
+CACHE_KEEP_DAYS = 7
+
+
+def prune_release_cache() -> None:
+    """Delete the cached releases and QA-release artifacts that no run has used for
+    CACHE_KEEP_DAYS. A file's mtime is when a run last used it: download() touches the
+    files it finds cached, and a QA release's assets are unpacked again by every run."""
+    cutoff = time.time() - CACHE_KEEP_DAYS * 86400
+    freed = 0
+    for entry in sorted([*(PATHS.cache / "releases").glob("*"), *(PATHS.cache / "qa-releases").glob("*")]):
+        files = [f for f in entry.rglob("*") if f.is_file()]
+        if max((f.stat().st_mtime for f in files), default=entry.stat().st_mtime) >= cutoff:
+            continue
+        freed += sum(f.stat().st_size for f in files)
+        shutil.rmtree(entry)
+    if freed:
+        log(f"cache: freed {freed / 1e9:.1f} GB of releases unused for {CACHE_KEEP_DAYS} days")
 
 
 def _asset_path(name: str, sha256: str) -> Path:
