@@ -307,6 +307,10 @@ install_daemon com.espotek.qa.poll <<EOF
 EOF
 
 step "Checking the results site"
+# launchd restarts the site only when its plist changes, and Flask keeps the templates it has
+# loaded, so restart it to serve the code just deployed (from 24 to 28 Nov 2026 it served the
+# 24 Nov templates through every deploy). -k stops the running instance first.
+sudo launchctl kickstart -k system/com.espotek.qa.web
 for i in $(seq 1 30); do
   curl -fsS "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null 2>&1 && break
   sleep 1
