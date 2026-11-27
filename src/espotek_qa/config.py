@@ -79,7 +79,6 @@ class Config:
     platforms: list[str]
     vm_memory_mb: int
     vm_cpus: int
-    qemu_prefix: Path
     windows_password: str
 
 
@@ -99,6 +98,5 @@ def load_config() -> Config:
         platforms=list(raw["run"]["platforms"]),
         vm_memory_mb=int(raw["vm"]["memory_mb"]),
         vm_cpus=int(raw["vm"]["cpus"]),
-        qemu_prefix=Path(raw["vm"]["qemu_prefix"]),
         windows_password=raw["vm"]["windows_password"],
     )

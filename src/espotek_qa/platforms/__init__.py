@@ -1,15 +1,17 @@
 """Guest platforms (one golden VM image each) and test targets (one release
-asset each, installed into a fresh overlay of its platform's image)."""
+asset each, installed into its platform's VM reset to the golden snapshot, or into
+the reset qamac account on the host)."""
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from contextlib import AbstractContextManager
 from typing import Callable, Protocol
 
 from ..checks import Checks
-from ..config import Config
+from ..config import PATHS, Config
 from ..guest import Guest
 from ..session import Session
 
@@ -23,17 +25,14 @@ class Installed:
 class Platform(Protocol):
     name: str
     has_image: bool  # True: a golden VM image; False: runs natively on the host
-    ssh_port: int
     boot_timeout_s: float
     command_timeout_s: float  # for quick guest commands
 
     def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None: ...
 
-    def session(self, cfg: Config, work: Path, logs: Path) -> AbstractContextManager[Session]:
+    def session(self, cfg: Config, logs: Path) -> AbstractContextManager[Session]:
         """A fresh environment for one target (a throwaway VM, or a reset host account)."""
         ...
-
-    def guest(self) -> Guest: ...
 
     def stage_dir(self) -> str:
         """Guest-side directory for a run, relative to the qa user's home (for scp)."""
@@ -47,6 +46,11 @@ class Platform(Protocol):
 
     def file_exists_cmd(self, path: str) -> str:
         """Shell command that exits 0 iff the guest file exists."""
+        ...
+
+    def snapshot_out_cmd(self) -> str:
+        """Shell command that makes <stage>/out-pull a copy of <stage>/out without the *.tmp
+        files --auto-qa is still writing, for the host to copy while nothing changes it."""
         ...
 
     def start_auto_qa(self, guest: Guest, argv: list[str]) -> None:
@@ -74,3 +78,18 @@ class Target(Protocol):
                 snap: Callable[[str], None]) -> Installed:
         """Install the asset as a user would, recording checks. `snap(caption)` takes a VM screenshot."""
         ...
+
+
+def prepare_vm_dir(platform, cfg: Config, *, force: bool) -> Path:
+    """An empty directory for a platform's new golden VM. With force, the old VM is deleted
+    first; it must not be running."""
+    d = PATHS.vm_dir(platform.name)
+    if d.exists():
+        if not force:
+            raise FileExistsError(f"{d} exists; pass --force to rebuild it")
+        old = platform.vm(cfg)
+        if old.vmx.exists() and old.running():
+            raise RuntimeError(f"{platform.name}: the VM is running; stop it before rebuilding")
+        shutil.rmtree(d)
+    d.mkdir(parents=True)
+    return d

@@ -1,4 +1,4 @@
-"""SSH/SCP into a guest over the QEMU user-net port forward."""
+"""SSH/SCP into a guest: a VM on Fusion's NAT network, or the qamac account on 127.0.0.1."""
 
 from __future__ import annotations
 
@@ -13,7 +13,8 @@ from .config import PATHS, log
 @dataclass(frozen=True)
 class Guest:
     name: str
-    port: int
+    host: str
+    port: int = 22
     user: str = "qa"
 
     def _opts(self) -> list[str]:
@@ -29,10 +30,10 @@ class Guest:
         ]
 
     def ssh_argv(self, command: str) -> list[str]:
-        return ["ssh", *self._opts(), "-p", str(self.port), f"{self.user}@127.0.0.1", command]
+        return ["ssh", *self._opts(), "-p", str(self.port), f"{self.user}@{self.host}", command]
 
     def interactive_argv(self) -> list[str]:
-        return ["ssh", *self._opts(), "-t", "-p", str(self.port), f"{self.user}@127.0.0.1"]
+        return ["ssh", *self._opts(), "-t", "-p", str(self.port), f"{self.user}@{self.host}"]
 
     def run(self, command: str, *, timeout: float, check: bool = True, log_to: Path | None = None) -> subprocess.CompletedProcess:
         """Run a command in the guest. Output goes to log_to when given (and is returned)."""
@@ -48,21 +49,20 @@ class Guest:
 
     def put(self, local: Path, remote: str, *, timeout: float = 1800) -> None:
         subprocess.run(
-            ["scp", *self._opts(), "-q", "-r", "-P", str(self.port), str(local), f"{self.user}@127.0.0.1:{remote}"],
+            ["scp", *self._opts(), "-q", "-r", "-P", str(self.port), str(local), f"{self.user}@{self.host}:{remote}"],
             check=True, timeout=timeout,
         )
 
     def get(self, remote: str, local: Path, *, timeout: float = 1800) -> None:
         local.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
-            ["scp", *self._opts(), "-q", "-r", "-P", str(self.port), f"{self.user}@127.0.0.1:{remote}", str(local)],
+            ["scp", *self._opts(), "-q", "-r", "-P", str(self.port), f"{self.user}@{self.host}:{remote}", str(local)],
             check=True, timeout=timeout,
         )
 
     def responds(self) -> bool:
-        """Whether sshd in the guest answers. QEMU's user-mode port forward accepts the TCP
-        connection on the host even when nothing listens in the guest, so ssh's own connect
-        timeout doesn't fire and a dead guest port shows up as a hang, which counts as no."""
+        """Whether sshd in the guest answers. A guest that is up but too busy to finish the
+        handshake shows up as a hang rather than a refusal, which counts as no."""
         try:
             proc = subprocess.run(self.ssh_argv("echo ok"), capture_output=True, text=True, timeout=30)
         except subprocess.TimeoutExpired:

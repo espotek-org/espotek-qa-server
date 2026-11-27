@@ -39,11 +39,10 @@ class MacPlatform:
     name = "macos"
     command_timeout_s = 60.0
     has_image = False  # a golden VM image built by `qa vm build`
-    ssh_port = 22
     boot_timeout_s = 30.0
 
     def guest(self) -> Guest:
-        return Guest(self.name, self.ssh_port, user=USER)
+        return Guest(self.name, "127.0.0.1", user=USER)
 
     def stage_dir(self) -> str:
         return STAGE
@@ -57,12 +56,15 @@ class MacPlatform:
     def file_exists_cmd(self, path: str) -> str:
         return f"test -f {shlex.quote(path)}"
 
+    def snapshot_out_cmd(self) -> str:
+        return f"rsync -a --delete --exclude='*.tmp' ~/{STAGE}/out/ ~/{STAGE}/out-pull/"
+
     def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None:
         raise NotImplementedError("macOS runs natively in the qamac account, which bootstrap.sh sets up; "
                                   "there is no image to build")
 
     @contextmanager
-    def session(self, cfg: Config, work: Path, logs: Path) -> Iterator[Session]:
+    def session(self, cfg: Config, logs: Path) -> Iterator[Session]:
         g = self.guest()
         g.wait_ssh(self.boot_timeout_s)
         console = g.run("stat -f %Su /dev/console", timeout=30).stdout.strip()
@@ -129,9 +131,13 @@ class MacTarget:
         archs = r.stdout.split()
         checks.record("universal", "labrador is a universal binary (x86_64 and arm64)",
                       "x86_64" in archs and "arm64" in archs, r.stdout.strip())
-        for f in ("Contents/MacOS/labrador-cli", "Contents/Resources/assets/firmware/labrafirm_000C_03.hex"):
-            r = guest.run(f"test -f {APP}/{f}", timeout=60, check=False)
-            checks.require(f"file.{Path(f).name}", f"{f} present in the bundle", r.returncode == 0)
+        r = guest.run(f"test -f {APP}/Contents/MacOS/labrador-cli", timeout=60, check=False)
+        checks.require("file.labrador-cli", "Contents/MacOS/labrador-cli present in the bundle", r.returncode == 0)
+        # The app flashes the image its own DESIRED_FW_VERSION names; any variant-3 image shows
+        # the bundle carries firmware, and the --auto-qa firmware test checks it is the right one.
+        r = guest.run(f"cd {APP}/Contents/Resources/assets/firmware && ls labrafirm_*_03.hex", timeout=60, check=False)
+        checks.require("file.firmware", "AIO firmware (labrafirm_*_03.hex) present in the bundle",
+                       r.returncode == 0 and bool(r.stdout.split()), r.stdout.strip())
         # The user would now click "Open" in Gatekeeper's first-launch dialog; this is the same approval.
         guest.run(f"xattr -dr com.apple.quarantine {APP}", timeout=120)
         cli = f"{APP}/Contents/MacOS/labrador-cli"

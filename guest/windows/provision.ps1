@@ -1,6 +1,6 @@
 # Golden-image provisioning, run over ssh (elevated) by `qa vm build windows`
 # after qa-firstlogon.ps1 has brought sshd up. Files it needs are copied to
-# C:\qa first: qa-job.ps1 and mesa\*.dll.
+# C:\qa first: qa-job.ps1 (and install-vmtools.ps1, which runs after this).
 param([Parameter(Mandatory = $true)][string]$Password)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'

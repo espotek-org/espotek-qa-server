@@ -65,29 +65,26 @@ if [ ! -x /opt/local/bin/port ]; then
   pkg="MacPorts-$ver-$major-$name.pkg"
   tmp=$(mktemp -d)
   curl -fsSL -o "$tmp/$pkg" "https://github.com/macports/macports-base/releases/download/v$ver/$pkg"
-  pkgutil --check-signature "$tmp/$pkg" | grep -q "trusted by the Apple notary service" || die "$pkg is not notarized"
+  pkgutil --check-signature "$tmp/$pkg" | grep "trusted by the Apple notary service" > /dev/null || die "$pkg is not notarized"
   sudo installer -pkg "$tmp/$pkg" -target /
   rm -rf "$tmp"
 fi
 sudo /opt/local/bin/port -q selfupdate
 
-step "QEMU and cloudflared from MacPorts (QEMU builds from source on Intel; expect most of an hour the first time)"
-sudo /opt/local/bin/port -N install qemu cloudflared
-/opt/local/bin/qemu-system-x86_64 --version | head -1
+step "cloudflared from MacPorts"
+sudo /opt/local/bin/port -N install cloudflared
 /opt/local/bin/cloudflared --version
-# HVF needs the hypervisor entitlement on the QEMU binary. Re-sign ad hoc when a
-# port (re)install left it without one; this reruns after every `port upgrade`.
-if ! codesign -d --entitlements - /opt/local/bin/qemu-system-x86_64 2>/dev/null | grep -q com.apple.security.hypervisor; then
-  ent=$(mktemp)
-  cat > "$ent" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
-PLIST
-  sudo codesign --force --sign - --entitlements "$ent" /opt/local/bin/qemu-system-x86_64
-  rm -f "$ent"
-  echo "signed qemu-system-x86_64 with the hypervisor entitlement"
-fi
+
+step "VMware Fusion (runs the Linux and Windows VMs)"
+FUSION="/Applications/VMware Fusion.app"
+[ -x "$FUSION/Contents/Library/vmrun" ] || die "VMware Fusion isn't installed. It's free for any use but sits behind a Broadcom login: download it in a browser, install it, open it once from the Dock, then rerun bootstrap.sh"
+codesign --verify --deep --strict "$FUSION" || die "$FUSION has a broken code signature"
+# grep reads all of its input (no -q): under pipefail, grep -q exiting at its first match
+# can kill the writer with SIGPIPE and fail the check at random.
+codesign -dv "$FUSION" 2>&1 | grep "TeamIdentifier=EG7KH642X6" > /dev/null || die "$FUSION isn't signed by VMware, Inc. (EG7KH642X6)"
+# Fusion sets up its NAT network on its first GUI launch; until then vmrun can't start a VM.
+[ -f "/Library/Preferences/VMware Fusion/vmnet8/dhcpd.conf" ] || die "open VMware Fusion once from the Dock (it sets up its networking on first launch), then rerun bootstrap.sh"
+"$FUSION/Contents/Library/vmrun" list | head -1
 
 step "uv (shared by every account)"
 if [ ! -x /usr/local/bin/uv ]; then
@@ -319,7 +316,7 @@ echo "results site up on 127.0.0.1:$WEB_PORT, public at https://$HOSTNAME_PUBLIC
 
 if [ "$SKIP_VMS" = 0 ]; then
   for p in $(/usr/local/bin/qa platforms --images); do
-    if [ ! -f "$QA_HOME/vms/$p/base.qcow2" ]; then
+    if [ ! -f "$QA_HOME/vms/$p/base.json" ]; then
       step "Golden image for $p (long: OS install and provisioning)"
       /usr/local/bin/qa vm build "$p"
     fi

@@ -61,12 +61,14 @@ the next batch of new tests; that must not happen again.
    (`/Users/Shared/labrador-board.lock`, an exclusive `flock(2)`; macOS has no
    `lockf(1)` command, so shell users need a small flock wrapper, and on macOS
    flock and fcntl locks exclude each other), because only one consumer can own the board. Targets are
-   `linux-deb`, `linux-appimage`, `windows` and `macos`. Each runs in a fresh
+   `linux-deb`, `linux-appimage`, `windows10`, `windows11` and `macos`. Each runs in a fresh
    *session* (`session.py`):
-   - Linux and Windows: a throwaway qcow2 overlay on the platform's golden
-     image, booted with the Labrador passed through (`usb-host` for 03eb:ba94,
-     03eb:2fe4 and 03eb:a000, so the board follows itself through the DFU
-     bootloader during firmware flashing)
+   - Linux and Windows: the platform's VMware Fusion VM, reverted to its
+     snapshot `golden` before the session and again after it (Fusion's vmrun
+     has no clone command, so there is no throwaway copy), booted with the
+     Labrador passed through (`usb.autoConnect` for 03eb:ba94, 03eb:2fe4 and
+     03eb:a000, so the board follows itself through the DFU bootloader during
+     firmware flashing)
    - macOS: natively on the host, in the dedicated standard account `qamac`
      (the auto-login console user), whose copy of the app and its data are
      wiped before and after every run
@@ -76,13 +78,19 @@ the next batch of new tests; that must not happen again.
    runs the installed app's QA: `labrador --auto-qa <out_dir>` (on Windows
    through the desktop-session job runner). It follows `<out_dir>/progress.log`
    and takes host-side screendumps of the VM display every 20 s, so OS-level
-   dialogs that block a run show up in the results.
+   dialogs that block a run show up in the results. An app that writes no new
+   progress line for 10 minutes has hung (the longest gap in a healthy run is
+   the 61 s stream soak) and is stopped, recorded as an `auto_qa.run` error
+   with its last progress line; 2 h is the cap for a run that keeps going. On
+   Linux the app runs in a process group of its own (`setsid`, its pid in
+   `app.pid`), so stopping it kills the AppImage's runtime and AppRun with it
+   and leaves the wrapper that records the exit code alone.
 4. Before the first target, and again after every target, the release's own
    macOS `labrador-cli update-firmware` (from the DMG, run natively on the
    host) checks the board. A target that leaves the board on other firmware
    fails `board.firmware_after` and the board is reflashed before the next
-   one: QEMU can abort halfway through a firmware round trip (see
-   FINDINGS.md), and the stuck board would otherwise fail every later target.
+   one: QEMU used to abort halfway through a firmware round trip (see
+   FINDINGS.md), and a stuck board would otherwise fail every later target.
 5. The install checks, the board check and the app's `report.json` are merged into
    `results/<run-id>/<target>/report.json`; `run.json` and `index.json` feed
    the results site.
@@ -118,13 +126,15 @@ labrador repo. The server depends only on this:
   ~216 GB free, macOS 14.7 Sonoma (its last supported macOS). VT-x and
   Hypervisor.framework are available (`kern.hv_support=1`).
 - Run **one VM at a time**. The host idles at about 4 GB used, so guests get
-  ≤ 4 GB.
+  ≤ 4 GB, and 2 vCPUs (`[vm] cpus`; 4 left nothing for the host and
+  Fusion's own threads on 2 cores). Every session rewrites the .vmx from the
+  config after the revert, so a change applies at the next session.
 - The Labrador is attached (03eb:ba94, full speed). Its signal generator
   outputs are looped back to the scope inputs (believed SG1→CH1, SG2→CH2; the
   app's --auto-qa measures and records the real wiring).
 - **Homebrew refuses Intel Macs** ("Homebrew on macOS is only supported on
-  Apple Silicon processors!"), so this project uses **MacPorts** for qemu,
-  cloudflared, cmake, ninja, libusb and pkgconfig. MacPorts also works on Apple
+  Apple Silicon processors!"), so this project uses **MacPorts** for
+  cloudflared, gh, cmake, ninja, libusb and pkgconfig. MacPorts also works on Apple
   Silicon, so there is one package manager on every host.
 - The runner works from the admin account that ran `bootstrap.sh`. Public-facing
   services (results web app, cloudflared) run as a separate unprivileged
@@ -133,15 +143,53 @@ labrador repo. The server depends only on this:
 - The board sits behind a VIA VL820 USB 2.0 hub in a USB-C dock (with a
   Realtek Ethernet adapter). Full-speed bulk through it delivers exactly half
   the 1 ms frames (a 60 s soak got 29991 of 60000), which fails the stream
-  and low-frequency tests. Plugging the board straight into the Air (a
-  USB-C to micro-USB cable, no hub) is the expected fix; until that's
-  verified, treat stream-integrity failures on this host as suspect.
+  and low-frequency tests. Isochronous transfers through the same hub lose no
+  frames; the bulk loss comes from firmware 0x000C skipping any frame that
+  misses its SOF, fixed in espotek-org/labrador PR #470 (100% through the hub).
+  iso6 separately starts with endpoints out of step on most starts, natively
+  and in VMs; librador fix in PR #472 (FINDINGS.md).
+  Plugging the board straight into the Air (a USB-C to micro-USB cable, no
+  hub) is the expected fix on this host; until that's verified, treat
+  macOS stream-integrity failures on this host as suspect.
+- air is a test machine the owner treats as a burner: flashing experimental
+  firmware onto its board is fine, as long as the release firmware goes back
+  before a run. The run's board check only reflashes firmware whose version
+  number differs, so an experiment that keeps the release's version must be
+  flashed back by hand (`labrador-cli update-firmware --force`).
 
 ### Hypervisor and platform decisions
-- **QEMU with HVF** (owner's choice) over VMware Fusion (Fusion needs a
-  Broadcom login to download; Homebrew dropped its cask and VMware's public
-  CDS returns 404). MacPorts builds QEMU from source on Intel (about an hour
-  on the i5-8210Y).
+- **VMware Fusion replaces QEMU** (owner's decision, 2026-11-24). QEMU, its
+  images and its MacPorts packages were removed from air, and `fusion.py`
+  replaced `qemu.py`. Each platform has one VM in `vms/<platform>` whose
+  disk is reverted to the snapshot `golden` around every session. The guest
+  has a fixed MAC (VMware's static range) and its address is read from the
+  NAT network's DHCP leases (`/var/db/vmware/vmnet-dhcpd-vmnet8.leases`, UTC
+  times); host-side screenshots come from Fusion's own VNC server on
+  127.0.0.1 (5911 linux, 5912 windows10 and windows11; security type None, raw encoding),
+  so neither needs VMware Tools in the guest. Every screendump is a new VNC
+  connection: with a Windows guest Fusion answers only a connection's first
+  request with a whole frame. That set-up can stall the guest's USB
+  passthrough, but only mattered while a golden image was unsettled
+  (FINDINGS.md). Sessions power off hard,
+  since the revert throws the guest's state away. Under QEMU a settled Windows 11 guest
+  kept 2+ cores busy and took 11 to 25 s to answer an ssh `echo`, and the
+  Windows installer never finished in 20 minutes; a Fusion Ubuntu guest
+  idles at about 3% and answers in 0.3 s, with OpenGL 4.3 from VMware's
+  SVGA3D driver and the Labrador passed through on xHCI.
+- Fusion 26H1 (universal) is free for any use but sits behind a Broadcom
+  login or a mirror; the copy on air came from TechSpot and was checked
+  (Developer ID "VMware, Inc. (EG7KH642X6)", notarized, Gatekeeper accepted).
+  Headless setup needs one GUI launch for its first-run state. Gotchas:
+  `vmrun start` hands its stdout to the VM process, so never read it through a
+  pipe; a `.vmx` needs the `pciBridge4..7` pcieRootPort block or the NIC gets
+  no PCIe slot, and slot numbers stick after the first boot (delete the
+  `pciSlotNumber` lines to redo them); a VM gets one USB controller
+  (`VmSpec.usb_controller`), because with UHCI present as well Fusion puts
+  the full-speed board on UHCI; and `usb.autoConnect.device0..2` with the
+  three board IDs follows it through the DFU bootloader.
+- The Linux VM puts the board on UHCI: on Fusion's emulated xHCI the guest's
+  `xhci_hcd` fell out of step with the controller under sustained iso6 and
+  the stream stopped for good (FINDINGS.md). Windows stays on xHCI.
 - **macOS runs natively** in the `qamac` account, not in a VM (the owner
   allowed this). A macOS guest would need half of the 8 GB, relies on
   OpenCore under Intel HVF, and would still be capped at Sonoma (the newest
@@ -160,23 +208,33 @@ labrador repo. The server depends only on this:
 - A GUI app started over ssh as qamac draws in qamac's console session:
   `labrador --auto-qa` from the `qa-suite` branch ran that way with all 36
   screenshots on 2026-11-23.
-- **Windows 11 runs unactivated** (owner's decision). Microsoft's software-
+- **Windows 10 and Windows 11 are separate targets** (owner's decision,
+  2026-11-27), `windows10` and `windows11`, each with its own golden VM
+  (`vms/windows10`, `vms/windows11`) and ISO cache (`cache/<name>-iso`). They
+  share the guest MAC and VNC port, since only one VM runs at a time.
+- **Windows runs unactivated** (owner's decision). Microsoft's software-
   download API refuses automated requests from this network ("Sentinel marked
-  this request as rejected"), so the ISO is downloaded by hand in a browser
-  and handed over with `qa vm build windows --iso <file>`. Don't try to work
-  around that refusal. The generic KMS client key in `autounattend.xml` only
-  selects the Pro edition. TPM, Secure Boot and RAM checks are bypassed.
+  this request as rejected"), so each ISO is downloaded by hand in a browser
+  and handed over with `qa vm build windows10 --iso <file>` (or `windows11`).
+  Don't try to work around that refusal. The generic KMS client key in
+  `autounattend.xml` only selects the Pro edition. Windows 11's TPM, Secure
+  Boot and RAM checks are bypassed.
 - The build boots a clone of the ISO whose UEFI El Torito entry points at
   `efisys_noprompt.bin` (`noprompt_iso`), because "Press any key to boot from
-  CD or DVD" is a race a VM loses. Disks boot before CDs (`bootindex`), so the
-  no-prompt CD can't restart Setup once Windows has written its boot files.
-- Windows runs as `-cpu Skylake-Client-noTSX-IBRS`, not `-cpu host`: with
-  `host` under HVF, Setup reset mid-copy (and UTM users report bugchecks).
+  CD or DVD" is a race a VM loses. Once Setup has written the Windows Boot
+  Manager entry the firmware boots the disk first, and the finished golden VM
+  has no CDs at all.
+- The Windows VM uses e1000e and NVMe, both with drivers in Windows itself.
 - Windows GUI work runs inside the auto-logged-on desktop through two
   scheduled tasks (`QA-User`, non-elevated, for `--auto-qa`; `QA-Elevated` for
   the installer), because processes started over ssh have no visible desktop.
-  The VM has no GL 3 driver, so Mesa's llvmpipe `opengl32.dll` is copied next
-  to `labrador.exe` at install time (recorded as an `install.env.*` check).
+  OpenGL comes from VMware Tools' SVGA 3D display driver, which the golden
+  image installs from Fusion's own `isoimages/x86_x64/windows.iso` after
+  checking setup's Authenticode signature (Broadcom); Windows alone has only
+  the Basic Display Adapter, with GL 1.1. Until 2026-11-25 the VM rendered
+  with Mesa's llvmpipe `opengl32.dll` next to `labrador.exe`, which on two
+  host cores starved the app's USB streaming of CPU, and whose D3D12 driver
+  (picked by default, on WARP) made labrador.exe exit with 0x80070057.
 
 ### The Unified App and its releases
 - `unified-continuous` assets: `Labrador-for-macOS.dmg` (signed + notarized,
@@ -193,8 +251,9 @@ labrador repo. The server depends only on this:
   drives the board in-process through librador.
 - As released on 2026-10-22 the app ignores unknown arguments (`src/main.cpp`),
   which is why the server needs the progress.log startup probe.
-- The app needs desktop OpenGL 3.2 (`#version 150`). VMs without 3D render
-  through software GL (Mesa llvmpipe on Linux).
+- The app needs desktop OpenGL 3.2 (`#version 150`). Both VMs get it from
+  VMware's SVGA 3D adapter: Mesa's vmwgfx driver on Linux, VMware Tools'
+  driver on Windows.
 - USB IDs: 03eb:ba94 app firmware, 03eb:2fe4 Atmel DFU bootloader, 03eb:a000
   legacy. Transports: iso6 (Windows/Linux default), iso1, bulk (macOS default).
 
@@ -206,8 +265,33 @@ labrador repo. The server depends only on this:
 - `com.espotek.qa.tunnel` (account `qaweb`): cloudflared tunnel
   `espotek-qa-results` → `qa-results.espotek.com`
 - Secrets on the host: `/Users/Shared/espotek-qa/secrets/qamac-password`
-  (mode 600, admin only), `config.toml` (the Windows guest's password) and
-  `~qaweb/.cloudflared/<tunnel-id>.json` (tunnel credentials).
+  (mode 600, admin only), `config.toml` (the Windows guest's password),
+  `~qaweb/.cloudflared/<tunnel-id>.json` (tunnel credentials), the GitHub
+  CLI token of `espotek-qa-bot` in the admin account's `~/.config/gh/hosts.yml`, and a copy
+  of it in `secrets/github-token` (mode 600), which `qa run --qa-release`
+  needs because GitHub serves Actions artifacts only to an authenticated
+  reader.
+- **QA releases** (2026-11-25): `qa-release.yml` in espotek-org/labrador
+  builds and signs every platform with the release's own per-platform
+  workflows and keeps the results as the run's `asset-*` artifacts, publishing
+  nothing; `continuous.yml` runs it and then publishes those artifacts as
+  `unified-continuous`. It runs on any push to a `qa/**` branch, so a branch
+  is tested before merging by pushing it as `qa/<name>` and then running
+  `qa run --qa-release qa/<name>` on the tester. Only the main repo's CI has
+  the signing secrets (repository secrets, readable by a workflow on any
+  pushed branch, so anyone with Write already had them; fork PRs get none).
+- **`espotek-qa-bot`** (GitHub account, member of espotek-org, Maintain on
+  `espotek-org/labrador` since 2026-11-25, so it can push `qa/**` branches;
+  the owner wants every maintainer able to push every branch) opens PRs for
+  app and firmware fixes from air: its
+  clone is `~/qa-bot/labrador` in the admin account, it pushes to its fork
+  `espotek-qa-bot/labrador`, and `gh` is git's credential helper for
+  that account there. Owner's rules (2026-11-24): fixes that change the app or
+  firmware go through bot PRs (the bot may write the PR opener, since it's
+  clearly from the bot); changes that only touch the QA tester code
+  (`src/autoqa`, its docs and the labrador-qa skill), and release and CI
+  workflow changes, need no review and are pushed to `unified-app` under the
+  owner's name from the owner's Mac.
 
 ### Findings so far
 - 2026-11-23, release c9a578a: the `.deb` declares `Depends: libgl1` but
@@ -216,7 +300,60 @@ labrador repo. The server depends only on this:
   GUI fails to start (`install.dependency_closure`). The Linux golden image
   includes `libopengl0` like any desktop, so the AppImage (which rightly
   relies on the host for GLVND) can be tested; the closure check catches the
-  .deb's gap regardless of what the image contains.
+  .deb's gap regardless of what the image contains. Fixed on unified-app in
+  b3a9446 (2026-11-25).
+- 2026-11-25: on air, `hw.gain.x64` fails on macOS on CH2 alone because CH2
+  picks up a ~7 ms burst every 102.4 ms, the Wi-Fi beacon interval; air sits
+  next to the router (FINDINGS.md). The owner chose to note it rather than
+  fix it for now. A CH2-only `hw.gain.x64` failure on this host is expected
+  and isn't a release regression; anything else failing is.
+- 2026-11-26: in the Linux VM the iso6 endpoints' transfers complete up to
+  264 frames apart with nothing lost, which overflowed librador's 132-packet
+  iso6 queues; each overflow moved one endpoint out of step, so soaks failed
+  on ~110 bad frames and some streams never realigned (FINDINGS.md, bot
+  branch `librador-iso6-queue-skew`). Plain stream tests in the VM, with
+  the tester's screendumps and pulls or the app's window beside them, were
+  clean. A VM stall of a few seconds (reproducible with `vmrun pause`) left
+  iso1's metas, and sometimes iso6's endpoints, out of step for good; bot
+  branches `librador-iso1-realign` and `librador-iso6-resync` recover. With
+  these, Linux (.deb, AppImage) and macOS passed three full runs in a row.
+- 2026-11-27: Windows ranks all signed driver packages equally by default,
+  so the DFU bootloader gets Atmel's newer `atmel_usb_dfu.inf` (Atmel/
+  Microchip tools, Windows Update) where it's present, and that package
+  brings no `libusb0.sys` (#457); bot PR #486 makes the installer put it
+  in place. The Windows round trip fails because
+  libusbK.dll 3.0.7 refuses control requests without a data stage, which
+  neither libusb patch (#459, #465) can change, while `dfu-programmer.exe`
+  over libusb0.dll flashed the same board in the VM every time; bot PR #487
+  brings back #458, and with it the Windows round trip passes. The guest's
+  disk-heavy background work after an install held librador's
+  normal-priority threads up for 6 to 24 s; bot PR #489 raises their
+  priority on Windows. Bulk lost frames at every boundary between two reads,
+  because without WinUSB's RAW_IO policy the driver (libusbK.sys) queues
+  the reads itself; bot PR #490 sets it, and in A/B streams bulk went from
+  531 to 2,702 lost frames a minute to none. With #486 to #490 the Windows
+  target passed 101 of 103 (run 20261127-081846-c16a2ad), iso6's soak
+  included.
+- 2026-11-28: Windows 10 and Windows 11 are separate targets. Most of what
+  still failed their soaks came from the tester itself: each host-side
+  screendump opens a new VNC connection, and Fusion's set-up of it can stop
+  the guest's USB servicing for up to about a second while the app renders
+  (a kept connection doesn't work: with a Windows guest Fusion answers only a
+  connection's first request with a whole frame), and the Windows 10 golden
+  image had been snapshotted before Windows finished its post-install work,
+  so every session redid half an hour of it. With the images settled
+  (automatic updates off, Defender, .NET and Automatic Maintenance done,
+  now part of the build), both targets passed 103 of 103 with the runner's
+  screendumps as usual (run 20261127-203510-2bbc2f3): the dumps' stalls
+  only mattered on a guest still busy with its post-install work. On
+  settled images 6 of 7 target runs passed everything, the exception one
+  iso6 measurement window; 64 queued bulk reads (`qa/win-bulk64`) made no
+  difference. The output copy no longer races the app's
+  `report.json.tmp`. Busy loops alone never caused loss. Windows
+  stays on xHCI: on UHCI the app's run was worse and
+  `labrador.exe` crashed in a teardown. Every hand-started session before
+  that day ran the VM at nice 5 (zsh's `BG_NICE` renices `cmd &`, even under
+  `zsh -c`), so start experiments from bash; nice turned out not to matter.
 
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,

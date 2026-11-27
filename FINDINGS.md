@@ -6,6 +6,175 @@ done about it.
 
 ## The Labrador and the app
 
+### Over iso6 the signal generators run slow when both update at 1 MSa/s (2026-11-25)
+In both VMs every iso6 capture of the signal generators read slightly low:
+CH2's 2 kHz sine at about 1,995 Hz and its 4 kHz one at about 3,990 Hz, with a
+shape residual above the 0.06 limit, so the `hw.gain.*` and
+`hw.transport.iso6.measure` tests failed on Linux and Windows. It isn't the
+VMs. Natively on air, through a test CLI with the macOS iso lockout lifted,
+0.5 s captures (187,500 samples, fitted to a sine) gave:
+
+| Transport | SG1 at 2 kHz | SG2 at 4 kHz |
+|---|---|---|
+| bulk | -0.009% | -0.023% |
+| iso1 | -0.015% | -0.050% |
+| iso6, three starts with no bad frames | -0.075% to -0.087% | -0.24% to -0.26% |
+
+- The frames are intact (checksums match), so the board sends what it
+  sampled; the time is lost on the generator side. Fitting each 125-sample
+  packet separately shows the phase slipping steadily in two thirds of each
+  millisecond for SG2 and in the other third for SG1, every frame.
+- It depends on the generators' update rate. librador sends a waveform with
+  min(512, 10^6/f) samples per period, so from 1.95 kHz up a generator is
+  updated at 1 MSa/s, and at 1 kHz at 512 kSa/s. At 1 kHz iso6 measured
+  exactly what bulk did. With SG2 held at DC (16 samples at 100 kSa/s), SG1's
+  error halved, and the other way round SG2's fell from 0.23% to 0.07%.
+- Giving the DMA channels round-robin priority in iso6 (firmware experiment
+  A; the fixed ADC-first priority is there for bulk and iso1's re-arm cadence,
+  which iso6 doesn't have) didn't remove it, so the cause in iso6's regime is
+  still unknown.
+- A librador build that updates each generator at most 512 kSa/s measured
+  iso6, iso1 and bulk identically (1994.681 Hz and 3989.362 Hz on all
+  three, which is the frequency librador reports for 256 and 128 samples a
+  period), with iso6's residual down to bulk's. That's the fix in QA build 5
+  (bot branch `librador-siggen-rate`): `FGEN_MAX_SPS` in usbcallhandler.h,
+  used by librador, the app's waveform code and the arbitrary-waveform
+  ceiling. It halves the samples per period above 1 kHz.
+
+### CH2 picks up a burst every 102.4 ms on air: Wi-Fi beacons from the router next to it (2026-11-25)
+Once #470 made every bulk frame arrive, `hw.gain.x64` failed on macOS on CH2
+alone. At gain 64 the captured sine read 2,241 Hz instead of 2,000, its shape
+residual was 0.073 to 0.080 (limit 0.06), and its minimum was 1.4 mV under the
+limit. The raw captures show bursts of about 7 ms on CH2 every 102.4 ms. CH1,
+on the same frames, is clean.
+
+- The bursts don't change with the firmware (0x000C, 0x000D, or diagnostic
+  builds), the transport (bulk or iso), the ADC sweep order, SG2's waveform,
+  the PSU voltage, or with the PSU regulation loop frozen. Nothing in the
+  firmware runs on that period.
+- 102.4 ms is exactly 100 TU, the usual Wi-Fi beacon interval. air sits right
+  next to the router, and its Wi-Fi is on and joined (its traffic goes over
+  the dock's Ethernet). This hasn't been confirmed by switching Wi-Fi off,
+  because the owner chose to note it rather than test it for now.
+- So on this host `hw.gain.x64` failing on CH2 alone is expected, and it says
+  nothing about the release. It needs the board (or its loopback leads) away
+  from the router, or air's Wi-Fi off, before macOS can go green here.
+- A separate, smaller effect does come from the board: ripple from the PSU's
+  PWM (23.44 kHz, which is 48 MHz / `PSU_PER` 2048, and its 46.9 kHz harmonic)
+  shows on both channels and grows with the PSU voltage, as the owner noticed.
+  The PWM frequency is set in firmware (`tiny_timer.c`), so it could be moved,
+  at a cost in the regulator's resolution and the switching losses.
+
+### iso6 starts with endpoints out of step on most starts (2026-11-24)
+iso6, the Windows and Linux default, splits each 1 ms frame across six data
+endpoints (CH1 on 0x81 to 0x83, CH2 on 0x84 to 0x86), and librador rebuilds
+frames by taking one packet from each endpoint's queue in lockstep, never
+checking that the six queues started on the same frame. When one or more
+didn't, every frame after that mixes neighbouring milliseconds: a whole channel
+group out of step leaves both channels looking clean while about 90% of frames
+fail their meta checksum, and a single endpoint out of step gives that channel
+period anomalies (a 557 Hz sine reads about 1,499 Hz).
+
+- Natively on air (release firmware 0x000C, a test CLI with the macOS iso
+  lockout lifted, behind the hub): 5 of 8 starts went bad. In the VMware
+  Fusion Ubuntu guest nearly every start did. iso1 was 100% throughout.
+- Not the board: a diagnostic firmware build showed the host polling the six
+  endpoints at the same times on every start (about 176 to 550 µs after SOF,
+  all inside the window in which their buffer half is intact), with both ADC
+  DMA channels in step. Moving iso6's DMA boundary to SOF+900 µs didn't help.
+- Logging each endpoint's packet checksums and the metas and searching offline
+  gave one clear answer per bad start (for example the CH1 group one packet
+  out: 383 of 398 metas match when shifted, about 6% as assembled). VM starts
+  needed shifts of up to 3 frames and meta lags of 0 to +2.
+- Fix (librador only): after 8 metas in a row match no frame, search endpoint
+  shifts within ±4 and meta lags within ±8 for the alignment 90% of the last
+  24 metas match, and move the queues to it. With it, 8 of 8 starts were 100%
+  natively and 8 of 8 in the VM (plus a 20 s VM run at 19,998 of 19,998).
+  Opened as espotek-org/labrador PR #472 by espotek-qa-bot.
+- librador also dropped a failed iso transfer (error or timeout) without a
+  trace, putting that endpoint, or the meta stream, 33 packets out of step for
+  good. That is out of the search's reach, and it hits iso1's meta pairing
+  too. With a test build injecting one failed transfer 3 s into a 6 s stream,
+  iso6 fell to 46% ok and delivered only 57% of samples (the search reran 136
+  times and starved the ingest thread), and iso1 fell to 42% ok. A second
+  commit on #472 queues the failed transfer's packets empty instead, so the
+  same injection costs one 33 ms hole (99.9% ok). No transfer failed on its
+  own in any run.
+- The second round of VM starts reached the edge of the search: two of 8
+  needed shifts of 4 frames, the most it tries (endpoint 0, the reference,
+  was the one out of step).
+
+My first reading of the VM symptoms (that the VM's late polling tore the
+board's buffer, a VM-only artifact) was wrong; the native run on the release
+firmware is what showed it's a librador bug that hits real hardware.
+
+### Bulk behind a hub loses every other frame because the firmware skips late frames (2026-11-24)
+The frame loss on air is specific to bulk, and it comes from how firmware
+0x000C paces bulk frames, not from a lack of bandwidth. All figures are
+20 s `labrador-cli stream-test` runs on air through the same hub, with SG1 at
+891 Hz and SG2 at 557 Hz looped back:
+
+| What ran | Frames intact |
+|---|---|
+| stock firmware, bulk | 50.4% (10,062 ok, 9,910 dropped) |
+| stock firmware, iso1 and iso6 (a test build with librador's macOS iso lockout lifted; air runs Sonoma, which doesn't panic) | 100% (19,998 ok, 0 dropped); iso6 later turned out to fail on 5 of 8 starts for an unrelated reason (previous section) |
+| stock firmware, bulk, host queue of 2 to 64 transfers of 3 KB to 128 KB | 49.3 to 49.9% in every variant |
+| exp 1: a frame that misses its SOF is sent as soon as the pipe frees | 4.5% ok, 92% torn, 3.5% dropped |
+| exp 1b: the same, but only within 200 µs of SOF | 77.1% (1.6% torn) |
+| exp 2: 12-packet frames (the header moves into the last packet), no catch-up | 51.2% |
+| exp 3: 12-packet frames plus catch-up within 250 µs of SOF | 98.3% in two runs (1 and 0 torn) |
+| exp 4: exp 3, plus bytes 320-749 copied when the frame is queued, the head queued before the copy, catch-up within 700 µs | **100%**: 20,011 of 20,011 twice, 60,011 of 60,011 in a 60 s soak, and 100% in single-channel 375 kSa/s and 750 kSa/s modes |
+
+What the numbers say:
+- The loss is strictly every other frame (in the 891 Hz run's captures all 128
+  loss runs were one frame long), and the host's queue depth doesn't matter: it
+  queues about 315 ms ahead and the longest stall was 38 ms.
+- The firmware queues a bulk frame only at SOF and skips the frame if the
+  previous one is still draining. Behind this hub a frame started at SOF ends
+  just after the next SOF, so every other frame is skipped.
+- Sent back to back (exp 1), the link carries about 96.5% of 13-packet frames,
+  so a 13-packet frame takes about 1.04 ms and a 12-packet one about 0.96 ms.
+  Catch-up alone loses ground on every frame (77%). 12 packets alone don't
+  help (51%), probably because the host backs off polling while the pipe sits
+  idle between frames, so each frame starts late. With both, each late frame
+  finishes a little earlier than the last and the catch-up converges (98.3%).
+- exp 3's remaining 1.7% were frames that would start more than 250 µs after
+  SOF. For bulk the ADC starts overwriting the transmitted half at about
+  SOF+800 µs, from byte 0 (first channel) and byte 375 (second channel) at
+  once, so a frame that starts late tears from byte 375 (exp 1 tore 92% of
+  its frames this way). Timing dumps from instrumented firmware showed that
+  under exp 3 nearly every frame went out late (1,275 of 1,365, at 160 to
+  380 µs after SOF).
+- exp 4 copies bytes 320 to 749 into a 448-byte buffer when the frame is
+  queued, so only the first channel's writer can meet bytes still on the
+  wire, and it starts behind them: a frame is safe if the host starts pulling
+  it before about SOF+800 µs. Queuing the head before the copy also gives the
+  host about 100 µs more, and only 8 to 11 frames per 1,365 went out late.
+  RAM: 3,961 of 4,096 bytes are static; a stack-painting build measured a
+  peak stack of about 60 bytes under streaming, leaving about 75 bytes spare.
+  Not yet measured under the full `--auto-qa` run (signal generator, PSU and
+  mode changes).
+- Isochronous transfers get bandwidth reserved through the hub, so they don't
+  lose frames this way. macOS uses bulk only (iso panics macOS Tahoe), so Mac
+  users behind a USB-C hub or dock are the ones who lose half their frames.
+  (iso6 has its own, unrelated start-up bug: previous section.)
+- In the VMware Fusion Ubuntu guest, bulk on exp 4's firmware was also 100%.
+
+exp 4 was opened as espotek-org/labrador PR #470 by espotek-qa-bot (firmware
+`main.c`/`main.h`/`globals.h`/`Makefile` at version 0x000D, the 20-byte bulk
+pad on `isoBuf` removed, librador's bulk parser and both firmware-version
+constants, `labrafirm_000D_03.hex` bundled in place of 0x000C for desktop and
+Android, the AIO transport test, CI checks and docs). Patches for every
+experiment were kept in the session scratchpad. Not done: a full `--auto-qa`
+run on it, a hub-less connection, and bulk on Windows or Linux. The board on
+air was flashed back to the release firmware afterwards. The PR's Windows CI
+job fails before building (MSYS2 can't find `mingw-w64-x86_64-libusb`), as it
+already did on `unified-app`.
+
+Doc nits found on the way: `usbcallhandler.h` says Linux and Win32 default to
+iso1 (the code picks iso6), and the bulk queue comment's "~340 ms" divides by
+the 750-byte payload rather than the 832-byte frame (about 315 ms).
+
 ### air loses every other USB frame, and only an odd frequency shows it (2026-11-24)
 The board on air sits behind a VIA VL820 USB 2.0 hub inside a USB-C dock (with
 a Realtek Ethernet adapter on the same dock). Full-speed bulk through it
@@ -16,8 +185,11 @@ periods repeat exactly every frame or two. Driving 891 Hz and 557 Hz instead
 (owner's suggestion) makes the loss obvious: kinks and steps in the sine every
 millisecond or so, square pulses of uneven width, and the wrong cycle count.
 The tour now uses 891 Hz / 557 Hz (labrador branch `auto-qa-weird-freq`).
-Expected fix: plug the board straight into the Air (USB-C to micro-USB cable,
-no hub). Not yet verified, because it needs hands.
+The cause is the firmware's bulk pacing (previous section); plugging the board
+straight into the Air is still expected to avoid it on this host, not yet
+verified because it needs hands. In the scope screenshot the 891 Hz peaks sit
+alternately 1.00 ms and 1.25 ms apart, which is what a repeated millisecond
+predicts (1.000 ms, then 2 × 1.122 − 1.000 = 1.244 ms).
 
 ### Lost frames make every signal read as 1 kHz
 In the tour's screenshots the SG2 square looked like about twice its set
@@ -40,7 +212,11 @@ which comes from `libopengl0`, a package nothing in the dependency closure
 pulls in. On a system without it the GUI fails to start ("error while loading
 shared libraries: libOpenGL.so.0"). The server's `install.dependency_closure`
 check catches it on every run. Fix: add `libopengl0` to Depends in
-`.github/workflows/linux.yml`.
+`.github/workflows/linux.yml`. Still true of release cdbbb4b (2026-11-25):
+the x86_64 .deb's `labrador` needs `libOpenGL.so.0`, libc, libdl, libgcc_s,
+libm, libpthread, libstdc++ and libusb-1.0 (DT_NEEDED; SDL loads X11 and GL
+itself at run time), so libopengl0 is the only undeclared one. The QA branch
+`qa/pr470-472` carries the one-line fix so its QA release can be tested.
 
 ### Old builds ignore unknown arguments
 Releases before `--auto-qa` ignore it and just open the GUI forever, so the
@@ -56,7 +232,524 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
-## VMs and USB passthrough (QEMU 11.1.3, HVF, Intel macOS host)
+## VMs under VMware Fusion 26H1 (2026-11-25)
+
+- **iso6 in a Linux guest on Fusion's xHCI.** The guest's `xhci_hcd` lost
+  track of the transfers ("Transfer event TRB DMA ptr not part of current TD",
+  then "unknown event type 37", a full event ring) and the stream stopped for
+  good. The first trigger was short packets: librador asked for 128 bytes per
+  iso6 packet and the board sends 125, so every packet completed short
+  (completion code 13 on all six endpoints). Asking for exactly 125 (bot branch
+  `librador-iso6-exact-packets`, not on Windows, whose WinUSB takes only
+  multiples of the endpoint's 128) let the run reach the 60 s soak, where the
+  same desync came back once (completion code 1 this time). On Fusion's UHCI
+  controller instead (the Linux VM's `usb_controller`), the board enumerates on
+  `uhci_hcd` and no USB errors appear at all; the first full Linux run there
+  ended 92 pass, 8 fail, with the firmware round trip passing.
+- **iso6 drift mid-stream in both VMs.** With librador's 4 transfers (132 ms)
+  queued per endpoint, a guest held up for longer let some endpoints run dry
+  and not others, and each then skipped its own number of frames (Linux's
+  `ISO_ASAP` and WinUSB's ASAP both carry on from the current frame). That is
+  outside the start-order realignment's model: one Linux run realigned once at
+  start and then failed 2,858 searches ("best 2 of 24"), and a Windows run
+  2,684. At 2 kHz the result hides (a frame shift is two whole periods); at 50
+  Hz a sine read as 202 Hz. Bot branch `librador-deeper-iso-queue` keeps 16
+  transfers (about half a second) queued.
+- **The Windows firmware round trip fails on both controllers.** The DFU
+  bootloader binds libusb0; `DFU_ABORT` (no data stage) comes back as
+  `LIBUSB_ERROR_IO`, where Linux gets the bootloader's stall
+  (`LIBUSB_ERROR_PIPE`, then `dfuERROR`, cleared); the erase that follows is
+  acknowledged ("Erase Done"), but the blank check then finds data at address
+  0, and later attempts get I/O errors on every `CLRSTATUS`. The same exchange
+  passes in the Linux guest and natively on macOS, so it looks like Windows'
+  libusb0 path rather than VMware; it isn't verified on a real Windows PC.
+  With `LIBUSB_DEBUG=4` libusb shows why the no-data requests fail: the
+  bootloader binds libusb0.sys, libusb reaches it through libusbK.dll 3.0.7,
+  and `winusbx_submit_control_transfer: ControlTransfer failed: [87] The
+  parameter is incorrect` comes back at once for every zero-length OUT class
+  request (`DFU_ABORT`, `DFU_CLRSTATUS`). That error is returned by the
+  guest's own driver stack, before anything reaches VMware or the board, so it
+  probably happens on a real PC too; whether the erase after it then works on
+  real hardware is the open question. It matches a known libusb-win32 bug:
+  zero-length control transfers fail through libusb0.sys with libusbK.dll
+  3.0.7.0, the version the installer's driver packages (shared with the Qt
+  app) install, and not with 3.0.8.0
+  (https://sourceforge.net/p/libusb-win32/patches/16); switching the device
+  to libusbK.sys was also reported to fix it
+  (https://github.com/mcuee/libusb-win32/issues/45). Either is the owner's
+  call: a newer third-party DLL in the installer, or new driver packages.
+  **Update 2026-11-27: neither libusb patch fixes it, and libusb0.dll does.**
+  The round trip failed the same way with #459's libusb patch (QA branch
+  `qa/win-libusb-459`, run 20261126-221908-ba4d438) as with #465's. In one
+  session, three times in a row, the app's `update-firmware --force` failed
+  (with `LIBUSB_DEBUG=4`: `ControlTransfer failed: [87] The parameter is
+  incorrect` for every `DFU_ABORT` and `DFU_CLRSTATUS`, then "DFU device not
+  ready" twenty times, as a bootloader holding an error status can't be
+  cleared), and straight after it the Qt app's `dfu-programmer.exe`, which
+  talks to libusb0.sys through libusb0.dll, erased (blank check "Empty"),
+  flashed, validated and launched the board every time. Bot PR #487
+  (branch `windows-flash-libusb0-dll`) brings back #458, which flashes
+  through libusb0.dll. With it the Windows target passed the round trip for the
+  first time (run 20261127-001343-d2ed544: 0x0007 and back in 21 s, the
+  board on 0x000D afterwards), 99 of 103 checks in all; the three soaks and
+  one 2 s stall in `hw.siggen.ch2.sine_2khz` failed. On the QA branch with
+  the recovery fix too (f33ad47, run 20261127-012339-f33ad47) the .deb passed
+  100 of 100, the AppImage 95 of 95 and macOS passed; Windows passed the
+  round trip again and 98 of 103 checks, failing the three soaks,
+  `hw.gain.x0_5` (shape residual 0.094 on both inputs) and a trigger
+  crossing 0.9 µs outside its limit, all from lost frames.
+- **The "flashing failed" after a Windows target came from the recovery, not
+  the flash (2026-11-27).** `desktop_bootloader_recover()` launches a stuck
+  bootloader's firmware and then waited for any Labrador to appear, which the
+  bootloader's own device, still listed for a moment, satisfied at once; the
+  board was sent to be reflashed after it had left the bootloader, the erase
+  found no device, and the recovery failed though the board ran its
+  firmware. That fits the tester's native "flashing failed (code -2)" with
+  the board on 0x000D minutes later (the runner now keeps that command's
+  whole output, in `logs/board-firmware-after.log`, to confirm it), and the
+  Windows CLI did exactly this once launching worked there. Bot PR #488 waits
+  for the application's device itself.
+- **iso6 in the Windows guest drifts by about 200 frames.** A QA-only build
+  that counts completed transfers per endpoint showed all seven streams
+  completing steadily (about 30 transfers a second each, none failed), until
+  about 120 s in, when endpoints 1 and 5 and the meta stream fell 6 to 7
+  transfers behind the others and stayed there: a schedule offset of roughly
+  200 frames, far outside any realignment search. With the meta stream moved
+  too, no meta lands near a frame, so every frame counts as unvalidated and no
+  realignment is even attempted. It looks like the guest's WinUSB/VMware
+  scheduling rather than the board, and only restarting the stream recovers
+  from it.
+- **The VM polls iso6 in time (2026-11-26).** The board re-arms each iso6
+  endpoint from the buffer half its ADC is writing, and in iso6 the ADC starts
+  rewriting each channel's first slice about 505 µs after SOF (TRFCNT at SOF
+  189/564 of 750), so a host that polled endpoint 1 or 4 later than that would
+  get a slice torn mid-send, which no realignment explains. A diagnostic build
+  of 0x000D (vendor request 0xab returning each endpoint's latest completion
+  time after SOF, a count of completions 800 µs or more after SOF and a count
+  of frames with none) ruled that out: natively every endpoint completed
+  between 184 and 548 µs after SOF, and in the Linux VM (UHCI) all six by
+  280 µs. Neither had a late completion, and 3 native and 12 VM iso6 streams
+  of 20 s had no bad frame. In the VM about 1.8 frames a second showed no
+  completion on any endpoint, all six together, with no frame lost or bad.
+- **iso6 endpoints deliver hundreds of frames apart in the Linux VM, and
+  librador's queue bound broke the alignment (2026-11-26).** Some Linux
+  `--auto-qa` streams lost their alignment for good: every realignment after
+  a point failed ("best 2 of 24") until the stream ended, failing the tests in
+  it (the CH2 trigger tests in one run, 12 tests from `hw.gain.x32` on in
+  another). A QA-only diagnostic build (queue overflows logged, alignment
+  state dumped when a search fails) showed endpoints 0 to 2 at 11,979
+  packets delivered while endpoints 3 to 5 were at 11,715, 264 frames behind,
+  with every 10 s transfer count level. librador bounded each iso6 queue at
+  132 packets (sized for 4 queued transfers, before 16) and an overflow
+  dropped the long queue's packet alone, putting that endpoint one frame
+  further out of step each time (1,319 overflows in one stream), and its
+  128-packet checksum history couldn't span the skew. Bot branch
+  `librador-iso6-queue-skew` sizes the queues, history and checksum ring from
+  the queued transfers and drops whole frames on an overflow. The same build
+  saw the ingest thread held up for up to 3,234 items, close to its hand-off
+  queue's 4,096-item bound, which drops packets the same way; the branch
+  raises that to 70,000.
+- **A VM stall leaves iso1's metas out of step (2026-11-26).** An AppImage
+  iso1 soak failed after a 3,055-frame stall, with 85% of frames bad from
+  then on while every transfer completed. `vmrun pause` for 3 s in the
+  middle of a 45 s CLI stream test reproduces it: iso1 ended with 22,777 bad
+  frames, iso6 with 61 (it realigned) and bulk with none; all three dropped
+  about 3,000 frames during the pause, as they must. iso1's metas come from
+  their own endpoint and were paired with frames at a fixed lag (±2), so two
+  endpoints resuming a few frames apart stay unpaired. Bot branch
+  `librador-iso1-realign` searches the lag over the checksum ring after
+  eight misses, as iso6's realignment does; with it the same pause ended
+  with 30 bad frames ("iso1 realigned: meta lag 5"). A second pause test
+  left iso6 bad for the rest of the stream (22,291 frames): an offline search
+  of a dump found endpoints 0 to 2 had resumed 32, 27 and 4 frames off the
+  others, past librador's searches (-5 to +15). Bot branch
+  `librador-iso6-resync` restarts all of iso6's transfers together when
+  nothing is within reach; in three paused streams it restarted once each
+  and the stream recovered (about 600 bad frames).
+- **The board can be back before udev lets the user open it (2026-11-26).**
+  After a firmware flash in the Linux VM (AppImage), librador found the board
+  back as the application and opened it at once, and the open failed with
+  EACCES (`libusb requires write access to USB device nodes`): udev hadn't
+  applied the Labrador rule to the new device node yet. The round trip
+  errored "could not connect to a Labrador board (code -2)". Bot branch
+  `librador-flash-wait-for-app` now retries the open for up to 5 s.
+- **Neither the tester nor the app's window disturbs a VM stream (2026-11-26).**
+  Two Linux `--auto-qa` iso6 soaks failed on a burst of about 110 bad frames
+  late in the soak (at 55 and 59 s), each close to one of the tester's VNC
+  screendumps. But 60 s iso6 stream tests from the CLI in the VM came through
+  whole (59,994 of 59,994 frames, no period anomaly, longest stall 34 to
+  76 ms) on their own, with screendumps at 10, 25 and 40 s and `scp` pulls at
+  17 and 32 s, with the app's window open and drawing beside them
+  (`LABRADOR_NO_USB=1`), and with both. The soak bursts were the queue bound
+  above: in the next AppImage soak that failed (112 bad frames at 31 s),
+  endpoint 0 had delivered 134 packets more than the others, overflowed its
+  queue, and the stream was bad until a realignment.
+- **Windows with the queue-skew fix (2026-11-26, QA branch ecae87b).** The
+  Windows VM passed 98 of 103 checks, every hardware measurement included;
+  before it, about 35 hardware tests failed on a misaligned iso6 stream. Its
+  11 realignments and 75 failed searches no longer cost a test. What failed:
+  the firmware round trip (libusbK's zero-length control transfers, above)
+  and so `board.firmware_after`, and the three 60 s soaks, which lost frames
+  the board never got to send (sequence gaps): bulk 1,850 spread over the
+  whole minute, iso1 101 in one 0.25 s pause at 29 s, and iso6 173 around
+  6.4 s. The Linux VM's soaks lose none, so this is the Windows guest not
+  servicing the board in time on two host cores; it isn't known on real
+  hardware. The tester's native reflash after this target reported
+  "flashing failed (code -2)", yet the next run found the board on the
+  release firmware. Sampling the guest during 30 s CLI stream tests found it
+  busy with its own background work: Defender (`MsMpEng`) at up to 34% of a
+  core even idle, and while streaming Edge WebView2 processes at up to 60%,
+  `backgroundTaskHost` 28%, Windows Update's `MoUsoCoreWorker` 10%, the
+  guest near 97% in all and the host's `vmware-vmx` at up to 128%. Bulk lost
+  3% of its frames there with no long stall (887 dropped, 356 bad in 30 s),
+  and an iso6 test under the same load was 73% bad. With the iso1 and iso6
+  stall recovery as well (QA branch 5da8695) Windows passed 97 of 103: iso6
+  restarted its transfers 7 times and every iso6 measurement passed; what
+  failed was the round trip and `board.firmware_after`, the three soaks, and
+  `hw.transport.bulk.measure`, whose three windows all lost frames. The
+  native reflash after it again failed within 2 s of the VM powering off
+  ("ERROR WRITING NEW FIRMWARE", code -2), with the board in the bootloader
+  Windows left it in; minutes later the board was on 0x000D by itself.
+- On UHCI, the Windows guest streamed iso6 and iso1 from the CLI at 19,998 of
+  19,998 frames each (libusbK bound to the board).
+- **The Windows guest's own background load doesn't cause the lost frames
+  (2026-11-27).** 30 s CLI stream tests in the Windows VM on xHCI, in two
+  sessions (QA branch 5da8695, then a build with librador's USB threads at
+  raised priority, eaa6485), with the guest idle, with two busy loops pinning
+  both vCPUs at normal priority, and with the same loops at Idle priority:
+
+  | dropped frames | guest idle | 2 loops, normal | 2 loops, Idle priority |
+  |---|---|---|---|
+  | bulk | 922, 1,403 | 24, 15 | 721, 506 |
+  | iso1 | 499, 0 | 0, 0 | 1,919, 0 |
+  | iso6 | 0, 0 | 0, 0 | 0, 0 |
+
+  iso6 lost nothing in any of them. Bulk lost the most with the guest idle
+  and the least when the loops competed with labrador-cli at its own
+  priority, and labrador-cli at High priority beside them made no difference
+  (17 dropped). No transfer failed, and the longest pause in the sample
+  stream was 0.08 to 0.3 s against about 0.5 s of queued transfers, so
+  librador's threads always got the CPU in time. The frames went missing
+  below Windows: in Fusion's emulated xHCI on air's two cores, where the
+  worst tests coincided with `kernel_task` at up to 45% and the dock's
+  Ethernet driver (`com.apple.DriverKit.AppleUserECM`) at up to 18%. Busy
+  loops at High priority do starve librador: labrador-cli gave up after 2 s
+  without samples. Raising librador's thread priorities only helps against
+  load above normal priority, which also starves the app's window.
+  That was CPU load alone; the guest's own disk-heavy background work does
+  hold the ingest thread up, for seconds at a time (next entry).
+- **A Windows guest busy with its own disk work holds librador's ingest thread
+  up for 9 to 12 s (2026-11-27).** In 60 s iso6 CLI streams a few minutes
+  after the app was installed, several streams went whole for 30 to 40 s and
+  then delivered nothing usable for 9 to 12 s: the USB side kept completing
+  transfers at the usual rate, but the ingest thread processed only a handful
+  of items in that time, so its hand-off queue reached the 70,000-item
+  backstop (about 10 s of iso6), the oldest items were dropped, and the
+  endpoints came out of step. Guest counters sampled every 2 s beside one
+  such stream showed the guest at 100% CPU with 3,000 to 5,000 disk
+  transfers a second and up to 15,647 page reads a second around the stall,
+  with 1.5 GB still free; a clean stream in the same session peaked at half
+  that. Busy loops alone never caused it, and the tester's VNC screendumps
+  and Fusion's `monitor_control.halt_desched = "FALSE"` made no difference
+  (stalls in 5 of 8 streams across both, with and without dumps), and nor
+  did Fusion keeping all the guest's memory resident (`MemTrimRate = "0"`,
+  `prefvmx.minVmMemPct = "100"`, page sharing off: run
+  20261127-030603-f33ad47 failed four signal-generator captures early on and
+  the three soaks, the round trip passing). This is
+  the guest's background work (Defender, Windows' services after an
+  install) taking the CPU from the ingest thread in a way normal-priority
+  CPU load doesn't.
+  Raising librador's USB threads' priorities fixes it: in five 60 s
+  streams per build under the same conditions, the combined QA branch
+  (f33ad47) came through in none (pauses of 5.8 to 23.6 s, the queue
+  overflowing 42 to 154 times a stream), with the event and libusb
+  completion threads at time-critical and the ingest thread at high
+  (`qa/win-prio2`, 8c35a48) in four (the fifth lost 55 frames, longest
+  pause 0.57 s, no overflow), and with only a 60 s ingest backstop
+  (`qa/win-deep`) in one, the others pausing 4 to 23 s and losing frames
+  the board never sent. The guests weren't loaded identically (page reads
+  peaked at 29,083, 13,985 and 38,934 a second), but all three were at
+  90 to 100% CPU with 3,000 to 4,500 disk transfers a second. Bot PR #489
+  (branch `librador-windows-usb-thread-priority`). The full Windows run on
+  `qa/win-prio2` (run 20261127-041244-8c35a48) then passed 100 of 103, its
+  best: every capture and measurement and the round trip, no queue
+  overflow. Only the three 60 s soaks failed (iso6 337 dropped and 533 bad,
+  iso1 311 dropped, bulk 1,234 dropped), losses this VM also has with its
+  guest idle, below Windows.
+- **Windows on UHCI is worse in the app (2026-11-27).** A full `--auto-qa`
+  run with the Windows VM's one controller set to UHCI (run
+  20261126-225839-5da8695) failed `hw.gain.x2`, the 10 Hz sweep and every
+  trigger capture; iso6 ended its stream with 208,527 bad and 102,611
+  dropped frames after 361 restarts, and `labrador.exe` then crashed with an
+  access violation (0xC0000005) in the teardown, after "Interface released"
+  and before "Device Closed" (inside `libusb_close`, or a completion arriving
+  for a transfer already freed). Windows stays on xHCI. The crash hasn't
+  been seen on xHCI, and the VM keeps no crash dump to look at.
+  With #489's priorities as well (QA branch `qa/win-prio2`, run
+  20261127-045927-8c35a48) UHCI still did worse than xHCI: 97 of 103, with
+  bulk losing 6,206 frames in its soak, iso1 110 and iso6 183, and
+  `hw.transport.iso6.measure` and a CH2 trigger capture failing. It didn't
+  crash this time.
+- **Fusion's priority on the host doesn't explain the losses (2026-11-27).**
+  Every Windows session until then, hand-started runs included, ran
+  `vmware-vmx` and `mksSandbox` at nice 5 (their threads at priority 26, not
+  31). zsh's `BG_NICE` option, on by default even under `zsh -c`, renices a
+  background job by 5, and the VM processes inherit it. The scheduled runs
+  get launchd's default "light resource limits" instead, since the poll
+  daemon sets no `ProcessType`. In one xHCI session started from bash, with
+  both processes reniced between 60 s CLI streams (two rounds each):
+
+  | dropped frames | nice 5 | nice 0 | nice -10 |
+  |---|---|---|---|
+  | bulk | 4,146, 730 | 1,673, 474 | 531, 1,930 |
+  | iso1 | 0, 0 | 0, 0 | 0, 0 |
+  | iso6 | 329, 0 | 864, 0 | 0, 0 |
+
+  The 864 came with a 14.9 s pause. Bulk loses frames at every priority.
+  Its anomalies come about every 21.3 ms, the length of one of librador's
+  16 KB bulk transfers (16,384 / 768 bytes a frame), so the frames go
+  missing where one transfer ends and the next begins, as if the next
+  weren't yet queued on the real bus. The firmware can't wait for that: a
+  frame has to start on the wire within 700 µs of its SOF, and the ADC
+  rewrites the half being sent at about 800 µs.
+  Larger transfers help without curing it. In one session (QA branch
+  `qa/win-bulkx`, whose `LIBRADOR_BULK_XFER` sets the size), three rounds
+  of 60 s bulk streams dropped 1,953, 490 and 156 frames with 16,384-byte
+  transfers; 2,149, 784 and 378 with 16,128 (21 whole frames, so every
+  transfer ends between frames); 1,258, 83 and 329 with 49,152; and 572,
+  93 and 99 with 129,024 (168 frames). Ending on a frame boundary didn't
+  help. Large transfers also aren't a fix for the app, since the scope
+  would update in 64 to 168 ms steps, and the firmware has no RAM to
+  buffer frames: the ADC's double buffer (1,500 bytes), the signal
+  generators' (1,024) and the bulk tail (448) take most of the
+  ATxmega32A4U's 4 KB.
+- **RAW_IO cures bulk in the Windows VM (2026-11-27).** Without WinUSB's
+  `RAW_IO` pipe policy (which libusbK.sys takes too) the driver queues
+  librador's bulk reads itself instead of passing them all to the USB
+  stack, so the pipe can sit idle between two reads. In one session, 60 s
+  bulk streams alternating without and with `libusb_endpoint_set_raw_io()`
+  on endpoint 0x88 lost 531, 1,889, 2,702 and 2,128 frames without it and
+  none with it (60,010 of 60,010, no bad checksums, all four times). Bot
+  branch `librador-windows-bulk-raw-io`. In the same session, turning the
+  guest's processor idle states off (`powercfg` `IDLEDISABLE`, a hidden
+  setting that `/query` lists only once `-attributes ... -ATTRIB_HIDE`
+  unhides it) or keeping a host core busy (`yes`) didn't help bulk (424 to
+  3,690 dropped), and iso6 was clean in five of those six streams.
+  `libusb_get_max_raw_io_transfer_size()` crashes the process (0xC0000005)
+  in libusbK.dll 3.0.7, the version the driver packages install;
+  `libusb_endpoint_supports_raw_io()` and `libusb_endpoint_set_raw_io()`
+  work. Bot PR #490. The full Windows run with it on top of #486 to #489
+  (QA branch `qa/win-final`, run 20261127-081846-c16a2ad) passed 101 of
+  103, the iso6 soak passing for the first time. The bulk soak lost 133
+  frames and the iso1 soak 130, each in a single burst. The soaks' longest
+  pauses were only 49.6 ms (bulk) and 235.7 ms (iso1), and each burst came
+  within about 2 s of the one host-side screendump the runner took during
+  that soak (its VNC connections in `vmware.log` at 08:30:23.4 and
+  08:31:55.3 UTC, 13.6 s and 36.9 s into the soaks, against bursts 11 to
+  12 s and 35.3 s into their samples). The app's log can't rule out a
+  held-up thread: its big-batch check fires at 2,000 queued items, about
+  0.3 s of iso6 but about 43 s of bulk. (Spotted by an independent read of
+  the evidence by Codex `gpt-6.2-astra`.)
+- **The runner's own follow loop doesn't cause those bursts
+  (2026-11-27).** 60 s CLI streams alternately quiet and with a copy of the
+  runner's follow loop beside them (two PowerShell polls every 10 s, a
+  14 MB, 160-file copy every 30 s, a screendump every 20 s; QA branch
+  `qa/win-final`), three rounds: 9 of 12 streams had no loss at all, and
+  the bursts came with and without the loop (bulk 262 quiet, 209 watched;
+  iso1 a few anomalies, no lost frames). So about once in three or four
+  minutes of streaming the board goes unserviced for 130 to 260 ms, which
+  no host software above Fusion can make up for. air swaps heavily: in
+  3.9 days of uptime, 12.9 million pages swapped out and 12.0 million in,
+  with 860 MB of swap in use with no VM running.
+- **With a 4 GB Windows guest, air runs out of memory (2026-11-27).** Twelve
+  60 s bulk CLI streams back to back (QA branch `qa/win-final`) with the
+  host's `vm_stat 1` beside them: free memory stayed at 3 to 5 MB through
+  the whole session, the host paged in up to 76,303 pages a second (median
+  27, 90th percentile 3,264) and swapped in up to 9,984, and four streams
+  lost frames (31, 234, 1,150 and 1,256, the last two in bursts of over a
+  second). The 234 came in the middle of 6,000 to 20,000 page-ins and
+  20,000 to 39,000 page-outs a second; the others don't line up as
+  clearly, but the stream's start is only known to within a few seconds.
+  (`vm_stat 1` repeats its header every 21 rows, followed by a row of
+  totals since boot, which a parser has to skip.) With the guest at 3 GB
+  (`memsize = "3072"`) swap-ins fell (90th percentile 0 a second against
+  320, at most 1,280 against 9,984) but four of twelve streams still lost
+  frames (79 to 988), so memory pressure isn't what causes the bursts.
+- **What's left in the Windows VM is a rare freeze (2026-11-27).** Sixteen
+  60 s bulk CLI streams in one session (QA branch `qa/win-final`): six lost
+  frames (130 to 918), each in one burst that came with a pause of 0.5 to
+  0.9 s in the data, longer than the 340 ms of reads queued, so the guest
+  and Fusion's USB servicing stopped together. Fusion's `vmware.log` shows
+  nothing at those times (its one notable entry, NVMe reads taking 1.1 s at
+  another moment, came during a clean stream). The session was meant to
+  alternate with a guest whose Defender excluded `C:\` and whose update,
+  search and SysMain services were stopped, but Defender's script scanning
+  refused that command as "malicious content", so nothing changed:
+  excluding a whole drive looks like malware, and Tamper Protection (on)
+  stops Defender being turned off from a script at all. Turning it off
+  needs the Windows Security app's GUI or a golden image with Defender
+  disabled during Setup.
+- **Windows 10 has the same bursts as Windows 11 (2026-11-28).** A Windows 10
+  22H2 golden image (target `windows10`, built in 19 minutes against Windows
+  11's much longer settle) and the Windows 11 one (now target `windows11`)
+  ran `qa/win-final` back to back (run 20261127-123359-c16a2ad): Windows 10
+  passed 100 of 103 (bulk soak 47 dropped, iso1 soak 37, and a CH2 triangle
+  capture), Windows 11 102 of 103 (only the iso6 soak, 68 dropped and 116
+  bad in one burst), its best.
+- **The runner's screendumps set off most of the soak bursts
+  (2026-11-28).** Each host-side screendump opens a new VNC connection to
+  Fusion, which sets up a remote console and sends the whole frame. In the
+  Windows 10 run all three bursts fell on one: the bulk soak's dumps came
+  22.7 and 52.8 s in and its bursts 22.6 and 52.76 s into its samples, the
+  iso1 soak's dump 30.6 s in and its burst 30.6 s in (the iso6 soak's one
+  dump at 30.6 s cost nothing). Both bursts of run
+  20261127-081846-c16a2ad fell on dumps as well. Windows 11's run took five
+  dumps during its soaks without a burst, and its one burst (38.6 s into the
+  iso6 soak) wasn't at a dump. So five of the six soak bursts in three runs
+  came with a dump, though not every dump costs frames.
+- **A new VNC connection is what stalls, and only with a 3D app on screen
+  (2026-11-28).** With only the CLI streaming (Windows 10, QA branch
+  `qa/win-deepbulk`), sixteen 60 s bulk streams, eight of them with two
+  screendumps at random recorded times and half with 64 bulk reads queued
+  (1.37 s) instead of 16, lost frames once (243, no dump, 16 reads). With
+  the app's GUI drawing beside them (`labrador.exe` with `LABRADOR_NO_USB=1`
+  in the desktop session, QA branch `qa/win-final`), twelve streams in three
+  rounds: none lost nothing in all three, full screendumps lost 315 once,
+  a capture without the PNG 49 once, and a bare VNC handshake (connect to
+  ServerInit, no frame) 1,859 once, at the handshake, with a 0.88 s pause.
+  Every loss was in the first round, soon after boot. So setting up the
+  remote console (`AddRemoteConsole`, `MVNCRegionEncoder_Create` in
+  `vmware.log`) can hold Fusion's USB servicing up while the guest is
+  rendering, not the frame or the host's PNG encoding.
+- **A kept VNC connection can't take screendumps of a Windows guest
+  (2026-11-28).** Keeping one connection per VM process and asking it for a
+  full frame each time ended both Windows targets of run
+  20261127-140011-c16a2ad with `TimeoutError` after about ten dumps; the
+  Linux targets took 22 each over one connection and passed (run
+  20261127-141617-c16a2ad: .deb 100/100, AppImage 95/95, macOS 97 plus the
+  4 iso tests the app skips there). A probe holding one connection to the
+  Windows 10 guest and asking for a full frame every 3 s got a whole frame
+  only the first time; after that Fusion treated every request as
+  incremental, answering only when something changed (the taskbar clock,
+  `16x32+928+720`, once a minute) and, with the app's 3D-rendered GUI on
+  screen, not at all in 3 minutes. So each screendump has to be a new
+  connection, and the runner is back to that.
+- **Without screendumps during `--auto-qa`, only the bulk soak fails
+  (2026-11-28).** The same QA build run with the runner's periodic
+  screendumps turned off (the installer's and the stall ones stayed;
+  `~/qa-bot/nodump_run.py`, run 20261127-150359-c16a2ad) passed 102 of 103
+  on both Windows 10 and Windows 11: the iso1 and iso6 soaks and every
+  capture passed, and each bulk soak lost frames in one burst (Windows 10
+  214 frames with a 0.30 s pause, Windows 11 30). So the screendumps cause
+  the iso bursts in full runs, and bulk has a second cause that the CLI
+  sessions saw without dumps too.
+- **Windows 11 passes 103 of 103 with 64 bulk reads and no screendumps
+  during `--auto-qa` (2026-11-28).** QA branch `qa/win-bulk64` (`qa/win-final`
+  with `NUM_BULK_CTX` 64, 1.37 s of reads queued, instead of 16): with the
+  runner's usual screendumps (run 20261127-155252-2bbc2f3) Windows 11
+  passed 101 of 103 (bulk soak 152 dropped, iso6 soak a burst) and the
+  Windows 10 target broke when three copies of its output in a row lost the
+  `report.json.tmp` race; without periodic screendumps (run
+  20261127-162850-2bbc2f3) Windows 11 passed all 103, its first clean
+  Windows run, and Windows 10 had a bad session (96 of 103: 203 of 231
+  frames lost in a signal-generator capture in its first two minutes, the
+  bulk soak 52 dropped, the iso soaks falling behind). One clean run isn't
+  proof that 64 reads matter: in the CLI 64 reads had no loss in 8 streams
+  against 1 in 8 with 16.
+- **The output copy no longer races the app (2026-11-28).** The runner's
+  `scp -r` of `--auto-qa`'s output failed whenever the `report.json.tmp` it
+  listed was renamed away mid-copy; retries usually rescued it, until three
+  in a row ended a Windows 10 target. The guest now snapshots the directory
+  without `*.tmp` files first (`robocopy /MIR /XF *.tmp` on Windows, `rsync
+  --exclude='*.tmp'` on Linux and macOS; the Linux golden image already had
+  rsync 3.2.7, and `user-data` now lists it) and the host copies the
+  snapshot, with no retries.
+- **The Windows 10 golden image wasn't settled (2026-11-28).** The build
+  snapshotted it once an ssh `echo` answered quickly three times, 19
+  minutes after starting. Booted again with automatic updates turned off by
+  policy, Defender's signatures updated and its quick scan run, .NET's
+  queues flushed and Automatic Maintenance started (12 minutes), it then ran
+  at 90 to 100% CPU and 100 to 200 disk transfers a second for another 22
+  minutes before going quiet, and every session had been reverting to the
+  state before all that. It was re-snapshotted settled (`~/qa-bot/
+  resettle.py`, recorded in its `base.json`), and the build now does the
+  same before every Windows golden snapshot. Windows 11 needed the steps in
+  another order: booted for the same treatment it was already installing
+  something, and Defender's signature update failed with 0x80070652
+  (another installation in progress), then, after a minute's wait, with
+  0x800706BE (the RPC failed as Defender's service restarted). So
+  `guest/windows/settle.ps1 -Step updates-off` turns automatic updates off,
+  the build waits until the guest is quiet (six 30 s samples in a row with
+  CPU under 10% and disk under 40 transfers a second), `-Step work` does
+  Defender (waiting out those two codes, up to 30 minutes), .NET and
+  Automatic Maintenance, and the build waits for quiet again.
+  `~/qa-bot/resettle.py` runs the same `_settle` on an existing image.
+- **Both Windows targets pass 103 of 103 in one run (2026-11-28).** With
+  both golden images settled (Windows 11's settle took 90 minutes, nearly
+  all of it waiting out the installs it was already running), QA branch
+  `qa/win-bulk64` and no periodic screendumps during `--auto-qa` (run
+  20261127-200844-2bbc2f3): Windows 10 103/103 (`--auto-qa` 636 s),
+  Windows 11 103/103 (589 s, its installer 42 s against 86 to 122 s
+  before). Which of the three changes each target needs is being separated
+  by runs that leave one out.
+- **Once the images are settled, the screendumps cost nothing (2026-11-28).**
+  The tester exactly as deployed, screendumps every 20 s included, on the
+  same QA build and the settled images (run 20261127-203510-2bbc2f3): both
+  targets 103/103, with 26 and 21 screendumps taken. The dump-aligned
+  bursts all came while the guests were still busy with their post-install
+  work; a new VNC connection's set-up stalled USB passthrough only on top
+  of that. The screendump schedule stays as it is.
+- **64 bulk reads aren't needed either (2026-11-28).** `qa/win-final`
+  (16 bulk reads) without periodic screendumps on the settled images (run
+  20261127-205959-c16a2ad): Windows 11 103/103, Windows 10 102/103, both
+  bulk soaks clean; Windows 10's one failure was `hw.transport.iso6.measure`
+  (one window read CH1 at 2,030 Hz instead of 1,995). On settled images, 6
+  of 7 target runs (three runs) passed every test. `qa/win-bulk64` stays an
+  experiment branch.
+- Rewriting a snapshotted VM's .vmx with `nvme0:0.fileName` set back to
+  `disk.vmdk` makes Fusion boot the snapshot's base disk read-write
+  (`DISK: OPEN nvme0:0 '.../disk.vmdk' persistent` in vmware.log), so the
+  session's writes land in the golden image itself, and the next revert fails
+  with "The virtual disk is used multiple times". One experiment did this to
+  the Windows image, which was rebuilt. `write_vmx` now keeps whatever disk
+  the .vmx already names (after a snapshot, the child `disk-00000N.vmdk`).
+- On Mesa's llvmpipe the Windows guest (4 vCPUs on air's 2 cores) streamed
+  badly under the app's GUI. With VMware Tools' SVGA 3D driver (9.17.11.3)
+  and 2 vCPUs, `--smoke` passes and the full `--auto-qa` took 8.6 minutes
+  instead of 12.8. In the 60 s soaks bulk dropped 370 frames instead of
+  1,354 and iso1 41 instead of 201, but iso6 got worse: 49,404 frames came
+  without their meta packet and 8,532 were dropped (one run each).
+- VMware Tools' `setup.exe` is Authenticode-signed by Broadcom Inc. During
+  the image build the Windows install ISO is attached too, and its own
+  `setup.exe` (signed by Microsoft) is the first one a drive scan finds, so
+  the installer script picks the CD labelled "VMware Tools".
+
+- The Linux golden image (Ubuntu 24.04 cloud VMDK, cloud-init provisioning
+  with the desktop packages) builds in under 5 minutes: DHCP lease after
+  19 s, ssh 8 s later. OpenGL is 4.3 core from Mesa's SVGA3D driver.
+- Fusion's VNC server (`RemoteDisplay.vnc.*`, bound to 127.0.0.1) offers
+  security type None when no password is set, so the server captures the
+  VM display with a small RFB client of its own and needs no VMware Tools.
+- vmnet8's DHCP lease file is world-readable and records times in UTC; a
+  lookup through `time.mktime` is an hour out under Melbourne daylight time
+  and misses fresh leases, so it uses `calendar.timegm`.
+- Windows 11 Setup reached 11% two minutes into the install; under QEMU it
+  never finished.
+
+## The tester itself (2026-11-26)
+
+- `hdiutil detach` right after the DMG's `labrador-cli` exited failed once
+  with exit 16 ("Resource busy"): macOS holds a just-used volume for a moment.
+  That aborted a whole run before its first target; `diskimage.detach` now
+  retries a busy volume for up to 30 s.
+- Pulling the guest's output with `scp -r` failed once on
+  `report.json.tmp`, which the app had renamed between scp listing the
+  directory and copying it; the pull is tried again (up to 3 times).
+- `bootstrap.sh` runs with `pipefail`, and `codesign -dv ... | grep -q`
+  failed at random: `grep -q` exits at its first match, and `codesign`, still
+  writing, dies of SIGPIPE. The checks let grep read all of its input.
+
+## VMs and USB passthrough (QEMU 11.1.3, HVF, Intel macOS host; replaced by Fusion)
 
 ### QEMU aborts when the board re-enumerates through its bootloader
 `--auto-qa`'s firmware round trip (flash 0x0007, then the bundled image back,
@@ -88,8 +781,11 @@ with their own boards).
 ### Inside the Linux VM the board connects but measurements fail
 In the same run, `hw.board.present` passed in the VM and then the wiring
 tests failed at once, so everything that depends on them failed within 11 s.
-Under investigation: whether the stream through `usb-host` on this host
-carries usable data (iso1, iso6 and bulk), separately from the hub loss.
+The Linux default transport is iso6, and the most likely cause is the iso6
+start-up misalignment (first section), which hits nearly every start in a VM.
+Under VMware Fusion (which replaced QEMU) the same guest streamed iso1 at
+100%, bulk at 50% (the firmware pacing bug) and iso6 at about 9% until the
+librador fix.
 
 ### QEMU's QMP socket takes one client at a time
 A second connection is accepted at the socket level but never gets a greeting,
@@ -98,6 +794,40 @@ display (`vncdotool`) was the way in; note that vncdotool types `:` as `;`
 unless sent as the key `shift-;`.
 
 ## Windows guest
+
+### Atmel's DFU driver takes the bootloader and leaves it without a driver (#457, 2026-11-27)
+Windows ranks all signed driver packages equally by default (the
+AllSigningEqual policy, on since Windows 7), so a device gets the
+newest-dated package that matches it. For the bootloader, 03EB:2FE4, that is
+Atmel's `atmel_usb_dfu.inf` 2.0.0.1 (06/20/2019) wherever it's in the driver
+store, ahead of Labrador's `ATxmega32A4U.inf` (02/24/2013). Atmel/Microchip
+tools install it, and the Microsoft Update Catalog lists "Atmel Corporation -
+Atmel USB Devices - 6/20/2019 - 2.0.0.1" for Windows 10 and later, so
+Windows Update can offer it too. As #457 reports, it installs the libusb0
+service but copies no `libusb0.sys`. A stand-in with those properties (same
+date and version, the libusb0 service, no file copies, self-signed like
+Labrador's packages) reproduced it in the Windows VM: Windows chose it over
+`ATxmega32A4U.inf`, setup failed with `0xe0000217` ("A service
+installation section in this INF is invalid"), the bootloader node was left
+with no driver (`CM_PROB_NOT_CONFIGURED`), and `update-firmware` reported
+"Board never appeared in bootloader mode". With `libusb0.sys` copied into
+`System32\drivers` the node still had no driver (nothing retries it: a
+`pnputil /scan-devices` didn't) until `pnputil /restart-device`; then it ran
+on the stand-in's package with the libusb0 service, the app launched the
+board's firmware through it, and `dfu-programmer.exe` flashed through it
+three times out of three. Bot PR #486 (branch `windows-bootloader-libusb0`) makes the
+installer put `libusb0.sys` there and remove bootloader nodes that have no
+driver, so either package works. Verified as a user who hit #457 would get
+it (QA branch `qa/win-flash-libusb0`, d2ed544, which also flashes through
+libusb0.dll): with the stand-in staged, the build without the fix left the
+board in its bootloader on a node with no driver; installing the fix over
+it put `libusb0.sys` and `libusb0.dll` 1.2.6.0 in System32 and set the
+stuck bootloader up again (dpinst's forced install on a present device did
+that part). Once its node was removed, as the installer's script does with
+a node that has no driver (`pnputil /remove-device` works on a node that
+isn't present), the next entry into the bootloader set it up on the
+stand-in's package, and a forced firmware round trip passed through it, as
+two had before it on Labrador's package.
 
 ### Microsoft refuses automated ISO downloads from this network
 The software-download API (the flow quickget and Fido use) answered "Sentinel
@@ -146,6 +876,13 @@ without TSX), and the build keeps every distinct screen at 5 s intervals.
   like the Linux guest's, because the runner's guest commands are bash.
 - Notarization: the ticket is stapled to the DMG, not to the app inside it,
   which is Apple's guidance; the check validates the DMG.
+- A `qa run` started in the background from a non-interactive shell (`nohup
+  ... &`) inherits SIGINT as ignored, so Ctrl-C-style interrupts do nothing;
+  SIGTERM kills it without running its cleanup, which leaves QEMU running and
+  the run's `run.json` saying "running" for good. Stopping one by hand means
+  SIGTERM, then killing QEMU and removing the run's `work/` and `results/`
+  directories and rebuilding the index (done once, 2026-11-24). A launchd stop
+  of the poll job mid-run would leave the same mess; not handled yet.
 - `launchctl bootout` returns before a KeepAlive job has gone, and bootstrapping
   it straight away fails with "5: Input/output error"; reloading also kills a
   running poll job, so bootstrap only reloads a service whose plist changed.

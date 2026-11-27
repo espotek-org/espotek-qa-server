@@ -13,11 +13,14 @@ from .config import PATHS, load_config, log
 
 
 def cmd_run(args: argparse.Namespace) -> int:
-    from .release import fetch_release
+    from .release import fetch_qa_release, fetch_release
     from .runner import run_release
 
     cfg = load_config()
-    release = fetch_release(cfg.release_repo, args.tag or cfg.release_tag)
+    if args.qa_release:
+        release = fetch_qa_release(cfg.release_repo, args.qa_release)
+    else:
+        release = fetch_release(cfg.release_repo, args.tag or cfg.release_tag)
     run = run_release(cfg, release, target_ids=args.targets.split(",") if args.targets else None)
     print(run.dir)
     return 0 if run.summary["result"] == "pass" else 1
@@ -46,14 +49,15 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
     from .platforms.registry import platform
 
     if args.iso:
-        from .platforms.windows import windows_iso_dir
+        from .platforms.windows import WindowsPlatform, windows_iso_dir
 
-        if args.platform != "windows":
-            raise SystemExit("--iso is only for windows")
+        plat = platform(args.platform)
+        if not isinstance(plat, WindowsPlatform):
+            raise SystemExit("--iso is only for the Windows platforms")
         src = Path(args.iso).resolve()
         if src.suffix != ".iso":
-            raise SystemExit(f"{src.name}: expected Microsoft's Windows 11 .iso")
-        d = windows_iso_dir()
+            raise SystemExit(f"{src.name}: expected Microsoft's {plat.version.label} .iso")
+        d = windows_iso_dir(plat.version)
         d.mkdir(parents=True, exist_ok=True)
         for old in d.glob("*.iso"):
             if old.name != src.name:
@@ -76,12 +80,9 @@ def cmd_vm_shell(args: argparse.Namespace) -> int:
 
     cfg = load_config()
     p = platform(args.platform)
-    work = PATHS.home / "work" / f"shell-{p.name}"
-    if work.exists():
-        shutil.rmtree(work)
     logs = PATHS.home / "work" / f"shell-{p.name}-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    with flock(cfg.board_lock, "board"), p.session(cfg, work, logs) as sess:
+    with flock(cfg.board_lock, "board"), p.session(cfg, logs) as sess:
         argv = sess.guest.ssh_argv(args.command) if args.command else sess.guest.interactive_argv()
         return subprocess.run(argv).returncode
 
@@ -107,7 +108,11 @@ def main() -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("run", help="test a release now")
-    p.add_argument("--tag", help="release tag (default from config.toml)")
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--tag", help="release tag (default from config.toml)")
+    source.add_argument("--qa-release", metavar="BRANCH",
+                        help="test the newest successful QA Release run on this branch (e.g. qa/pr470-472) instead "
+                             "of a published release; needs secrets/github-token")
     p.add_argument("--targets", help="comma-separated target ids (default: every target on an enabled platform)")
     p.set_defaults(fn=cmd_run)
 
@@ -118,7 +123,7 @@ def main() -> None:
     p = vm.add_parser("build", help="build a platform's golden image")
     p.add_argument("platform")
     p.add_argument("--force", action="store_true", help="rebuild even if it exists")
-    p.add_argument("--iso", help="windows only: the Windows 11 ISO downloaded from Microsoft's page")
+    p.add_argument("--iso", help="windows10/windows11 only: that Windows ISO, downloaded from Microsoft's page")
     p.add_argument("--resume", action="store_true",
                    help="windows only: Windows is already installed on the building disk; boot it and provision")
     p.set_defaults(fn=cmd_vm_build)

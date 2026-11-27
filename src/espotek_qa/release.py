@@ -1,16 +1,20 @@
-"""The release under test, from GitHub."""
+"""The release under test, from GitHub: a published release, or a QA release (the
+artifacts of a QA Release workflow run, built and signed like a release but
+published nowhere)."""
 
 from __future__ import annotations
 
 import hashlib
 import re
+import shutil
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
-from .config import PATHS
-from .download import download
+from .config import PATHS, log
+from .download import download, sha256_file
 
 
 @dataclass(frozen=True)
@@ -63,7 +67,74 @@ def fetch_release(repo: str, tag: str) -> Release:
     return Release(repo, tag, d["name"], commit, d["published_at"], assets)
 
 
+def _asset_path(name: str, sha256: str) -> Path:
+    # By content: a QA release and a release of the same commit are different builds.
+    return PATHS.cache / "releases" / sha256[:16] / name
+
+
 def fetch_asset(release: Release, name: str) -> Path:
     asset = release.assets[name]
-    dest = PATHS.cache / "releases" / release.commit / name
-    return download(asset.url, dest, sha256=asset.sha256)
+    return download(asset.url, _asset_path(name, asset.sha256), sha256=asset.sha256)
+
+
+QA_WORKFLOW = "qa-release.yml"
+
+
+def github_token() -> str:
+    """Token for the API calls that need one (downloading Actions artifacts, which GitHub
+    serves only to an authenticated reader). On the tester it is espotek-qa-bot's."""
+    path = PATHS.home / "secrets" / "github-token"
+    if not path.exists():
+        raise FileNotFoundError(f"{path} is missing: testing a QA release needs a GitHub token there (mode 600), "
+                                f"e.g. `gh auth token > {path}` as the account gh is logged in to")
+    return path.read_text().strip()
+
+
+def fetch_qa_release(repo: str, branch: str) -> Release:
+    """The newest successful QA Release run on `branch`, as a Release whose assets are its
+    artifacts' files. Each artifact zip is checked against GitHub's digest and unpacked into
+    the asset cache, where fetch_asset() finds it."""
+    headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {github_token()}"}
+    r = httpx.get(f"https://api.github.com/repos/{repo}/actions/workflows/{QA_WORKFLOW}/runs",
+                  params={"branch": branch, "status": "success", "per_page": 1}, headers=headers, timeout=30)
+    r.raise_for_status()
+    runs = r.json()["workflow_runs"]
+    if not runs:
+        raise ValueError(f"{repo}: no successful {QA_WORKFLOW} run on {branch}")
+    run = runs[0]
+    r = httpx.get(f"https://api.github.com/repos/{repo}/actions/runs/{run['id']}/artifacts",
+                  params={"per_page": 100}, headers=headers, timeout=30)
+    r.raise_for_status()
+    assets: dict[str, Asset] = {}
+    for art in r.json()["artifacts"]:
+        if not art["name"].startswith("asset-"):
+            continue
+        if art["expired"]:
+            raise ValueError(f"{repo} run {run['id']}: artifact {art['name']} has expired")
+        algo, digest = art["digest"].split(":", 1)
+        if algo != "sha256":
+            raise ValueError(f"{art['name']}: unexpected digest algorithm {algo}")
+        archive = download(art["archive_download_url"],
+                           PATHS.cache / "qa-releases" / str(run["id"]) / f"{art['name']}.zip",
+                           sha256=digest, headers=headers)
+        with zipfile.ZipFile(archive) as z:
+            for member in z.infolist():
+                # The release job publishes each artifact's files flat (dist/*), so a path would be a bug.
+                if "/" in member.filename:
+                    raise ValueError(f"{art['name']}: unexpected path {member.filename!r} in the artifact")
+                if member.filename in assets:
+                    raise ValueError(f"{member.filename} is in more than one artifact")
+                tmp = PATHS.cache / "qa-releases" / str(run["id"]) / member.filename
+                with z.open(member) as src, tmp.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
+                sha = sha256_file(tmp)
+                dest = _asset_path(member.filename, sha)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                tmp.replace(dest)
+                assets[member.filename] = Asset(member.filename, member.file_size, sha, art["updated_at"],
+                                                art["archive_download_url"])
+    if not assets:
+        raise ValueError(f"{repo} run {run['id']}: no asset-* artifacts")
+    log(f"QA release: {QA_WORKFLOW} run {run['id']} on {branch} @ {run['head_sha'][:12]}, {len(assets)} assets")
+    return Release(repo, branch, f"QA Release run {run['run_number']} ({run['html_url']})", run["head_sha"],
+                   run["updated_at"], assets)

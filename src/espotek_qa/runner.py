@@ -13,7 +13,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 import time
 import traceback
 from dataclasses import dataclass
@@ -23,6 +22,7 @@ from typing import Any
 
 from .checks import Checks, InstallFailed
 from .config import PATHS, Config, log
+from .diskimage import attached
 from .platforms import Target
 from .platforms.registry import targets_for
 from .release import Release, fetch_asset
@@ -30,6 +30,9 @@ from .locks import flock
 from .session import Session
 
 AUTO_QA_TIMEOUT_S = 2 * 3600
+# No new progress line for this long means the app has hung: the longest gap between lines
+# in any run so far is the 61 s stream soak.
+AUTO_QA_STALL_S = 10 * 60
 # A build that predates --auto-qa ignores the flag and just opens its window,
 # so no progress.log within this long (scaled for slow guests, whose every poll
 # can take minutes) means the build doesn't support it.
@@ -127,16 +130,9 @@ class Run:
         """Run the release's macOS `labrador-cli update-firmware` on the host. Returns
         (succeeded, the board was already current, output)."""
         dmg = fetch_asset(self.release, MAC_DMG)
-        with flock(self.cfg.board_lock, "board"), tempfile.TemporaryDirectory() as tmp:
-            mnt = Path(tmp) / "mnt"
-            mnt.mkdir()
-            subprocess.run(["hdiutil", "attach", "-quiet", "-readonly", "-nobrowse", "-mountpoint", str(mnt), str(dmg)],
-                           check=True)
-            try:
-                r = subprocess.run([str(mnt / "Labrador.app" / "Contents" / "MacOS" / "labrador-cli"), "update-firmware"],
-                                   capture_output=True, text=True, timeout=600)
-            finally:
-                subprocess.run(["hdiutil", "detach", "-quiet", str(mnt)], check=True)
+        with flock(self.cfg.board_lock, "board"), attached(dmg) as mnt:
+            r = subprocess.run([str(mnt / "Labrador.app" / "Contents" / "MacOS" / "labrador-cli"), "update-firmware"],
+                               capture_output=True, text=True, timeout=600)
         out = (r.stdout + r.stderr).strip()
         log(f"board firmware: {out.splitlines()[-1] if out else '(no output)'} (exit {r.returncode})")
         return r.returncode == 0, "already current" in out, out
@@ -156,10 +152,11 @@ class Run:
             held = f"; the report keeps the {len(partial['tests'])} tests recorded before that" if partial else ""
             outcome = Outcome(partial, None, f"the run broke before --auto-qa finished: {message}{held}")
 
-        # A target must leave the board as it found it: a crash mid-flash (QEMU aborts when
-        # the board re-enumerates) would otherwise poison every target after it.
+        # A target must leave the board as it found it: a crash mid-flash (QEMU used to abort when
+        # the board re-enumerated) would otherwise poison every target after it.
         board = Checks("board")
         ok, current, out = self.host_update_firmware()
+        (tdir / "logs" / "board-firmware-after.log").write_text(out + "\n")
         board.record("firmware_after", "The board is still on this release's firmware after the target", ok and current,
                      "" if current else f"it wasn't, so it was reflashed before the next target: {out[-400:]}")
 
@@ -179,8 +176,7 @@ class Run:
         platform = target.platform
         logs = tdir / "logs"
         asset = fetch_asset(self.release, target.asset_name)
-        work = PATHS.home / "work" / self.id / target.id
-        with flock(self.cfg.board_lock, "board"), platform.session(self.cfg, work, logs) as sess:
+        with flock(self.cfg.board_lock, "board"), platform.session(self.cfg, logs) as sess:
             screens = Screens(tdir / "vm-screens")  # timestamps count from the session being ready
             guest = sess.guest
             screens.take(sess, "session ready")
@@ -197,7 +193,7 @@ class Run:
             argv = [installed.labrador, "--auto-qa", platform.abs_path("out")]
             (logs / "auto-qa.argv").write_text(json.dumps(argv) + "\n")
             platform.start_auto_qa(guest, argv)
-            outcome, exit_code = self._watch(target, sess, screens)
+            outcome, exit_code, last_progress = self._watch(target, sess, screens)
             screens.take(sess, f"--auto-qa {outcome}" + (f" (exit {exit_code})" if exit_code is not None else ""))
 
             if guest.run(platform.file_exists_cmd(platform.abs_path("auto-qa.log")), timeout=platform.command_timeout_s,
@@ -213,6 +209,9 @@ class Run:
                        "(builds before --auto-qa ignore the flag and just open their window)")
         elif outcome == "timed out":
             problem = f"--auto-qa did not finish within {AUTO_QA_TIMEOUT_S / 3600:.0f} h"
+        elif outcome == "stalled":
+            problem = (f"--auto-qa made no progress for {AUTO_QA_STALL_S / 60:.0f} min, so it was stopped; "
+                       f"its last progress line was {last_progress!r}")
         elif not have_report:
             problem = f"--auto-qa exited {exit_code} without writing report.json"
         else:
@@ -222,9 +221,9 @@ class Run:
             problem = f"--auto-qa exited {exit_code} before finishing; its report holds {len(report['tests'])} tests"
         return Outcome(report, exit_code, problem)
 
-    def _watch(self, target: Target, sess: Session, screens: "Screens") -> tuple[str, int | None]:
-        """Follow --auto-qa until it exits. Returns ("exited", code), ("never started", None)
-        or ("timed out", None)."""
+    def _watch(self, target: Target, sess: Session, screens: "Screens") -> tuple[str, int | None, str]:
+        """Follow --auto-qa until it exits. Returns (outcome, exit code, last progress line), the
+        outcome being "exited" (with its code), "never started", "stalled" or "timed out"."""
         platform = target.platform
         guest = sess.guest
         progress = platform.abs_path("out", "progress.log")
@@ -233,6 +232,7 @@ class Run:
         last_pull = 0.0
         last_screen = 0.0
         last_tail = ""
+        last_change = t0
         started = False
         while True:
             if not sess.alive():
@@ -240,14 +240,15 @@ class Run:
             code = platform.exit_code_or_none(guest)
             if code is not None:
                 log(f"{target.id}: --auto-qa exited {code} after {time.monotonic() - t0:.0f}s")
-                return "exited", code
+                return "exited", code, last_tail
             tail = platform.last_line(guest, progress)
+            now = time.monotonic()
             if tail:
                 started = True
                 if tail != last_tail:
                     log(f"{target.id}: {tail[:200]}")
                     last_tail = tail
-            now = time.monotonic()
+                    last_change = now
             if started and now - last_pull >= PULL_EVERY_S:
                 # Keep a copy outside the guest: if the VM dies, its disk goes with it.
                 pull_output(guest, platform, self.dir / target.id)
@@ -259,11 +260,16 @@ class Run:
                 log(f"{target.id}: no progress.log after {startup_s:.0f}s; this build lacks --auto-qa")
                 screens.take(sess, "no --auto-qa progress; stopping the app")
                 platform.stop_auto_qa(guest)
-                return "never started", None
+                return "never started", None, last_tail
+            if started and now - last_change > AUTO_QA_STALL_S:
+                log(f"{target.id}: no progress for {now - last_change:.0f}s after {last_tail[:120]!r}; stopping it")
+                screens.take(sess, f"--auto-qa stalled; stopping the app: {last_tail[:160]}")
+                platform.stop_auto_qa(guest)
+                return "stalled", None, last_tail
             if now - t0 > AUTO_QA_TIMEOUT_S:
                 log(f"{target.id}: --auto-qa timed out; stopping it")
                 platform.stop_auto_qa(guest)
-                return "timed out", None
+                return "timed out", None, last_tail
             time.sleep(POLL_S)
 
 
@@ -279,11 +285,16 @@ def report_complete(report: dict) -> bool:
 
 
 def pull_output(guest, platform, tdir: Path) -> None:
-    """Copy the guest's --auto-qa output directory to <target>/auto-qa, replacing the last copy."""
+    """Copy the guest's --auto-qa output directory to <target>/auto-qa, replacing the last copy.
+    The app rewrites report.json through report.json.tmp and a rename after every test, so
+    an scp of the live directory fails whenever the .tmp it listed is gone a moment later
+    (three tries in a row lost that race and ended a Windows target on 2026-11-28). The
+    guest first copies the directory without its *.tmp files, and the host copies that."""
     pulled = tdir / ".auto-qa-pull"
     if pulled.exists():
         shutil.rmtree(pulled)
-    guest.get(f"{platform.stage_dir()}/out", pulled)
+    guest.run(platform.snapshot_out_cmd(), timeout=platform.command_timeout_s)
+    guest.get(f"{platform.stage_dir()}/out-pull", pulled)
     if (tdir / "auto-qa").exists():
         shutil.rmtree(tdir / "auto-qa")
     pulled.rename(tdir / "auto-qa")

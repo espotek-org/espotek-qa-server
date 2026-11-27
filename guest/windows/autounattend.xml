@@ -1,11 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Unattended Windows 11 install for the QA guest. `qa vm build windows` fills in
+  Unattended Windows 10 or 11 install for the QA guests. `qa vm build windows` fills in
   {{PASSWORD}} and puts this on a config CD next to qa-firstlogon.ps1.
   The product key is Microsoft's published generic KMS client key for Windows
-  11 Pro: it only selects the edition, and Windows stays unactivated.
-  Disk 0 is the NVMe drive; the TPM/Secure Boot/RAM checks are bypassed
-  because the VM has none of them.
+  10/11 Pro: it only selects the edition, and Windows stays unactivated.
+  Disk 0 is the NVMe drive. The LabConfig keys bypass Windows 11's TPM, Secure
+  Boot, RAM and CPU checks, which the VM fails; Windows 10's Setup has none and ignores them.
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="windowsPE">

@@ -6,11 +6,12 @@ from ..config import Config
 from . import Platform, Target
 from .linux import LinuxAppImageTarget, LinuxDebTarget, LinuxPlatform
 from .macos import MacPlatform, MacTarget
-from .windows import WindowsPlatform, WindowsTarget
+from .windows import WINDOWS_10, WINDOWS_11, WindowsPlatform, WindowsTarget
 
 PLATFORMS: dict[str, Platform] = {
     "linux": LinuxPlatform(),
-    "windows": WindowsPlatform(),
+    "windows10": WindowsPlatform(WINDOWS_10),
+    "windows11": WindowsPlatform(WINDOWS_11),
     "macos": MacPlatform(),
 }
 
@@ -19,7 +20,8 @@ TARGETS: dict[str, Target] = {
     for t in (
         LinuxDebTarget(PLATFORMS["linux"]),
         LinuxAppImageTarget(PLATFORMS["linux"]),
-        WindowsTarget(PLATFORMS["windows"]),
+        WindowsTarget(PLATFORMS["windows10"]),
+        WindowsTarget(PLATFORMS["windows11"]),
         MacTarget(PLATFORMS["macos"]),
     )
 }

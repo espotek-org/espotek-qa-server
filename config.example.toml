@@ -11,11 +11,10 @@ lock = "/Users/Shared/labrador-board.lock"
 usb_ids = ["03eb:ba94", "03eb:2fe4", "03eb:a000"]
 
 [run]
-# linux and windows run in QEMU VMs; macos runs natively in the qamac account.
-platforms = ["linux", "windows", "macos"]
+# linux, windows10 and windows11 run in VMware Fusion VMs; macos runs natively in the qamac account.
+platforms = ["linux", "windows10", "windows11", "macos"]
 
 [vm]
 memory_mb = 4096
-cpus = 4
-qemu_prefix = "/opt/local"
+cpus = 2
 windows_password = "{{WINDOWS_PASSWORD}}"

@@ -12,7 +12,7 @@ Endpoints (all JSON):
 Files: /files/<run_id>/<target>/<path> serves any artifact named in a
 report (paths in report.json are relative to /files/<run_id>/<target>/).
 Logs live at logs/install.log, logs/auto-qa.log (the app's output),
-auto-qa/progress.log, logs/serial.log and logs/qemu.log.
+auto-qa/progress.log, logs/serial.log and logs/vmware.log.
 
 How to review a run:
 1. Start from /api/runs/latest. A target whose result isn't "pass" has

@@ -1,11 +1,11 @@
 """Linux guest: Ubuntu 24.04 LTS cloud image, provisioned once by cloud-init into
-a golden image with an auto-login X session (openbox) and Mesa llvmpipe GL."""
+a golden image with an auto-login X session (openbox) and OpenGL from Mesa's
+driver for the VM's SVGA3D adapter."""
 
 from __future__ import annotations
 
 import json
 import shlex
-import shutil
 import subprocess
 import tempfile
 import time
@@ -17,16 +17,18 @@ import httpx
 from ..checks import Checks
 from ..config import PATHS, Config, log
 from ..download import download
+from ..fusion import DISK, GOLDEN, Vm, VmSpec, vdiskmanager, vmx_path, write_vmx
 from ..guest import Guest
 from ..session import vm_session
-from ..qemu import Vm, VmSpec, fresh_efivars, qemu_img
-from . import Installed
+from . import Installed, prepare_vm_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 IMAGE_DIR_URL = "https://cloud-images.ubuntu.com/noble/current"
-IMAGE_NAME = "noble-server-cloudimg-amd64.img"
-DISK_SIZE = "40G"
+IMAGE_NAME = "noble-server-cloudimg-amd64.vmdk"
+DISK_SIZE = "40GB"
 STAGE = "qa-run"
+MAC = "00:50:56:3a:00:01"
+VNC_PORT = 5911
 
 
 def _image_sha256() -> str:
@@ -59,11 +61,7 @@ class LinuxPlatform:
     name = "linux"
     command_timeout_s = 60.0
     has_image = True  # a golden VM image built by `qa vm build`
-    ssh_port = 2222
     boot_timeout_s = 300.0
-
-    def guest(self) -> Guest:
-        return Guest(self.name, self.ssh_port)
 
     def stage_dir(self) -> str:
         return STAGE
@@ -77,66 +75,67 @@ class LinuxPlatform:
     def file_exists_cmd(self, path: str) -> str:
         return f"test -f {shlex.quote(path)}"
 
-    def _spec(self, name: str, disk: Path, efivars: Path, *, extra: list[Path], usb: bool) -> VmSpec:
-        return VmSpec(name=name, disk=disk, efivars=efivars, ssh_port=self.ssh_port, nic="virtio-net-pci",
-                      disk_device="virtio", vga="virtio", extra_drives=extra, usb_passthrough=usb)
+    def snapshot_out_cmd(self) -> str:
+        return f"rsync -a --delete --exclude='*.tmp' ~/{STAGE}/out/ ~/{STAGE}/out-pull/"
 
-    def session(self, cfg: Config, work: Path, logs: Path):
-        return vm_session(cfg, self, work, logs)
+    def _spec(self, *, cds: list[Path], usb: bool) -> VmSpec:
+        # UHCI: on Fusion's emulated xHCI the guest's xhci_hcd fell out of step with the
+        # controller under sustained iso6 ("TRB DMA ptr not part of current TD", then a full
+        # event ring) until the stream stopped for good (FINDINGS.md).
+        return VmSpec(name="qa-linux", guest_os="ubuntu-64", nic="vmxnet3", mac=MAC, vnc_port=VNC_PORT,
+                      usb_controller="uhci", cds=cds, usb_passthrough=usb)
 
-    def run_spec(self, cfg: Config, disk: Path, efivars: Path) -> VmSpec:
-        return self._spec("qa-linux", disk, efivars, extra=[], usb=True)
+    def vm(self, cfg: Config) -> Vm:
+        """The golden VM, in its run configuration (the board passed through, no CDs)."""
+        spec = self._spec(cds=[], usb=True)
+        return Vm(vmx_path(spec, PATHS.vm_dir(self.name)), spec)
+
+    def session(self, cfg: Config, logs: Path):
+        return vm_session(cfg, self, logs)
 
     def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None:
         if resume:
             raise ValueError("linux builds take minutes; there is nothing to resume, just rebuild")
-        d = PATHS.vm_dir(self.name)
-        base = d / "base.qcow2"
-        if base.exists() and not force:
-            raise FileExistsError(f"{base} exists; pass --force to rebuild it")
-        d.mkdir(parents=True, exist_ok=True)
-        workdir = d / "build"
-        if workdir.exists():
-            shutil.rmtree(workdir)
-        workdir.mkdir()
-
+        d = prepare_vm_dir(self, cfg, force=force)
         sha = _image_sha256()
         image = download(f"{IMAGE_DIR_URL}/{IMAGE_NAME}", PATHS.cache / "images" / IMAGE_NAME, sha256=sha)
-        building = d / "base.building.qcow2"
-        log("linux: converting cloud image to a qcow2 golden image")
-        subprocess.run([str(qemu_img(cfg)), "convert", "-O", "qcow2", str(image), str(building)], check=True)
-        subprocess.run([str(qemu_img(cfg)), "resize", "-q", str(building), DISK_SIZE], check=True)
-        seed = workdir / "seed.iso"
+        log("linux: converting the cloud image to a growable disk")
+        vdiskmanager("-r", str(image), "-t", "0", str(d / DISK))
+        vdiskmanager("-x", DISK_SIZE, str(d / DISK))
+        seed = d / "seed.iso"
         _seed_iso(seed)
-        efivars = d / "efivars.building.fd"
-        fresh_efivars(cfg, efivars)
-
-        vm = Vm(cfg, self._spec("qa-linux-build", building, efivars, extra=[seed], usb=False), workdir)
-        g = self.guest()
+        spec = self._spec(cds=[seed], usb=False)
+        vm = Vm(write_vmx(cfg, spec, d), spec)
         vm.start()
         try:
+            g = Guest(self.name, vm.wait_ip(1800))
             g.wait_ssh(1800, alive=vm.running)
             log("linux: waiting for cloud-init to finish provisioning (package installs take a while)")
-            status = g.run("cloud-init status --wait --long", timeout=5400, check=False, log_to=workdir / "provision.log")
+            status = g.run("cloud-init status --wait --long", timeout=5400, check=False, log_to=d / "provision.log")
             if status.returncode != 0:
-                g.run("sudo cat /var/log/cloud-init-output.log", timeout=60, check=False, log_to=workdir / "provision.log")
-                raise RuntimeError(f"linux: cloud-init failed (exit {status.returncode}); see {workdir / 'provision.log'}")
+                g.run("sudo cat /var/log/cloud-init-output.log", timeout=60, check=False, log_to=d / "provision.log")
+                raise RuntimeError(f"linux: cloud-init failed (exit {status.returncode}); see {d / 'provision.log'}")
             # Later boots have no seed; stop cloud-init looking for one.
             g.run("sudo touch /etc/cloud/cloud-init.disabled", timeout=60)
-            self._verify_desktop(g, vm, workdir)
-            vm.shutdown()
+            self._verify_desktop(g, vm, d)
+            log("linux: shutting down the golden image")
+            g.run("sudo systemctl poweroff", timeout=60, check=False)
+            if not vm.wait_exit(300):
+                raise TimeoutError("linux: guest did not power off")
         finally:
-            vm.kill()
-
-        building.rename(base)
-        efivars.rename(d / "efivars.fd")
+            if vm.running():
+                vm.stop()
+        seed.unlink()
+        run_vm = self.vm(cfg)
+        write_vmx(cfg, run_vm.spec, d)
+        run_vm.snapshot(GOLDEN)
         (d / "base.json").write_text(json.dumps({
             "platform": self.name,
             "image": IMAGE_NAME,
             "image_sha256": sha,
             "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }, indent=2) + "\n")
-        log(f"linux: golden image ready at {base}")
+        log(f"linux: golden image ready in {d} (snapshot {GOLDEN!r})")
 
     def _verify_desktop(self, g: Guest, vm: Vm, workdir: Path) -> None:
         g.run("sudo systemctl restart lightdm", timeout=60)
@@ -150,15 +149,21 @@ class LinuxPlatform:
             time.sleep(5)
         (workdir / "glxinfo.txt").write_text(probe.stdout)
         if "OpenGL core profile version string: 4." not in probe.stdout:
-            raise RuntimeError(f"linux: expected a GL 4.x core profile from llvmpipe, got:\n{probe.stdout}")
+            raise RuntimeError(f"linux: expected a GL 4.x core profile, got:\n{probe.stdout}")
         vm.screendump(workdir / "desktop.png")
 
     # --- running --auto-qa ----------------------------------------------------
 
     def start_auto_qa(self, guest: Guest, argv: list[str]) -> None:
+        # The app runs in a session (and process group) of its own, whose id is its pid, written
+        # to app.pid: stop_auto_qa kills that group (the AppImage's runtime and AppRun with it)
+        # and leaves this wrapper alive to record the exit code. A non-interactive sh starts
+        # background jobs in its own process group, so setsid needs no fork and $! is the app.
         cmd = " ".join(shlex.quote(a) for a in argv)
         inner = (
-            f"cd ~/{STAGE} && DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority {cmd} > ~/{STAGE}/auto-qa.log 2>&1; "
+            f"cd ~/{STAGE} || exit 1; "
+            f"DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority setsid {cmd} > ~/{STAGE}/auto-qa.log 2>&1 & "
+            f"echo $! > ~/{STAGE}/app.pid; wait $!; "
             f"echo $? > ~/{STAGE}/exit_code.tmp && mv ~/{STAGE}/exit_code.tmp ~/{STAGE}/exit_code"
         )
         guest.run(f"nohup sh -c {shlex.quote(inner)} > /dev/null 2>&1 &", timeout=60)
@@ -171,9 +176,10 @@ class LinuxPlatform:
         return guest.run(f"tail -n 1 {shlex.quote(path)} 2>/dev/null || true", timeout=60).stdout.strip()
 
     def stop_auto_qa(self, guest: Guest) -> None:
-        # Match the app by its argument (the AppImage runs as AppRun.wrapped inside its mount). The
-        # [a] keeps the pattern from matching the shell this command itself runs in.
-        guest.run("pkill -f -- '--auto-q[a]'; true", timeout=60, check=False)
+        # SIGKILL, because SDL turns SIGTERM into a quit event that a hung app never reads. The
+        # group may have exited on its own since the last poll; that's the only failure allowed.
+        guest.run(f"pgid=$(cat ~/{STAGE}/app.pid) && "
+                  f"{{ kill -KILL -- -$pgid 2>/dev/null || ! kill -0 -- -$pgid 2>/dev/null; }}", timeout=60)
 
 
 def _lsusb_has_board(guest: Guest) -> tuple[bool, str]:
