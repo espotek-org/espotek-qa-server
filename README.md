@@ -6,8 +6,9 @@ looped back into the scope) watches for new releases of
 [espotek-org/labrador](https://github.com/espotek-org/labrador), installs each
 one the way a user would on Linux (.deb and AppImage), Windows and macOS, runs
 the installed app's own QA (`labrador --auto-qa <dir>`: hardware loopback and
-GUI tests), and publishes the results, screenshots included, to a public
-read-only site.
+GUI tests), and publishes the results, screenshots included, to a public site
+that shows each run as it goes and where anyone can queue, cancel or stop a
+run.
 
 How it works and why it's built this way: [CLAUDE.md](CLAUDE.md).
 
@@ -38,8 +39,10 @@ What it does, in order (rerunning it is safe and is how you deploy changes):
    pieces: the results site and the Cloudflare tunnel.
 6. Creates `qamac`, the standard account the macOS target runs in, and makes
    it the auto-login user (reboot once afterwards).
-7. Installs three launchd services: the results site, the tunnel, and the
-   15-minute release poll.
+7. Creates the request spool (`/Users/Shared/espotek-qa/requests`), which
+   only `qaweb` may add files to, and installs four launchd services: the
+   results site, the tunnel, the 15-minute release poll and the dispatcher,
+   which acts on the requests the site and `qa queue` leave in the spool.
 8. Builds the Linux golden VM images. The Windows images need ISOs that
    Microsoft won't serve to scripts, so see below.
 
@@ -121,6 +124,13 @@ To move the tester to another MacBook, copy
 qa run                        # test the current unified-continuous release now
 qa run --targets linux-deb    # just some targets (qa run --help lists them)
 qa run --qa-release qa/<name> # test a branch's QA release (see below) instead of the published release
+qa run --level quick          # a partial run: the app's quick level (a few minutes, the 831 Hz battery)
+qa run --tests 'hw.gain,*_831hz' --repeat 20 --targets windows11
+                              # just these tests (ids, dotted prefixes or globs), 20 times over
+qa queue add ...              # the same options, but queued behind whatever is running
+qa queue list                 # what is queued and running, and what came of recent requests
+qa queue cancel <id>          # cancel a queued request (one that has started is stopped)
+qa stop [run_id]              # stop a run cleanly, whoever started it (default: the one in progress)
 qa poll                       # what launchd runs: test the release if it changed
 qa vm build linux --force     # rebuild a golden image (linux, linux-i386, windows7, windows7-x86,
                               # windows10, windows10-x86, windows11)
@@ -147,7 +157,19 @@ that is espotek-qa-bot's: `gh auth token > /Users/Shared/espotek-qa/secrets/gith
 targets; each target shows the install checks and the app's tests (failures
 first, with measurements against their limits), the app screenshots with what
 each should show, and captures of the whole VM display taken every 20 seconds.
-Agents should read `/agents` there, which describes the JSON API.
+While a target runs its page shows how far it has got ("51 of 133 tests
+completed"), what the tester is doing, the app's latest progress line, the
+results so far and what hasn't run yet, refreshing every 15 seconds. A run
+repeated many times gets a pass count per test.
+
+The front page shows what is running and the queue, and has a form to queue a
+run: the published release or a `qa/<name>` QA release branch, some or all
+targets, the suite level, a test selection and a repeat count. A running run's
+page has a stop control. There is no login, so at most 10 requests can wait
+and a request identical to one already waiting is refused. The site never
+runs anything itself: it leaves each request in the spool for `qa dispatch`.
+Agents should read `/agents` there, which describes the JSON API, the
+controls included.
 
 ## The tests
 

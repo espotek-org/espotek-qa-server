@@ -9,7 +9,8 @@ end up with a new QA tester: a machine with a real Labrador board attached that
 notices each new release, installs it in fresh macOS / Linux / Windows
 environments, runs the app's built-in hardware and GUI QA against the installed
 binaries, and publishes the results to `https://qa-results.espotek.com`, a
-public read-only site where a human or an agent can inspect them.
+public site where a human or an agent can inspect them, follow a run while it
+goes and queue, cancel or stop runs.
 
 This repo is **public**. Never commit secrets, host-specific addresses, account
 passwords or tunnel credentials; those live in the host's local config
@@ -17,9 +18,12 @@ passwords or tunnel credentials; those live in the host's local config
 home), which `bootstrap.sh` creates.
 
 The results site has no login (owner's decision, 2026-11-24): Labrador is open
-source and the results hold nothing confidential. It is read-only, sends
-`noindex` and a `robots.txt` that disallows everything, because it is served
-from a slow MacBook.
+source and the results hold nothing confidential. Its controls (queue, cancel,
+stop) are public too, for now (owner's decision, 2026-11-28), so they are
+limited: at most 10 requests wait, an identical request is refused, and a POST
+whose `Origin` names another site gets 403. It sends `noindex` and a
+`robots.txt` that disallows everything, because it is served from a slow
+MacBook.
 
 ## HARD CONSTRAINT: waveform tests MUST run at exactly 831 Hz (owner, 2026-11-28)
 
@@ -55,7 +59,15 @@ the next batch of new tests; that must not happen again.
 
 1. `qa poll` (launchd, every 15 min) asks the GitHub API for the
    `unified-continuous` release. When its target commit or asset hashes
-   differ from the last tested release, it starts `qa run`.
+   differ from the last tested release, it tests it with the default request.
+   A run can also come from `qa run` by hand or from the queue (`qa dispatch`,
+   below). Every run is described by a `RunRequest` (`request.py`): the source
+   (the published release, or a `qa/<name>` QA release branch), the targets,
+   and the app's suite level, test selection and repeat count. The default
+   request (standard level, every test, once) passes the app no options; any
+   other is a partial run, labelled as such, whose pass doesn't count as the
+   release passing. The release is looked up once the run lock is held, so a
+   request that waited tests the build that is current when it starts.
 2. `qa run` downloads the release assets (sha256-verified against GitHub's
    digests) and tests each target in turn, holding the board lock
    (`/Users/Shared/labrador-board.lock`, an exclusive `flock(2)`; macOS has no
@@ -77,13 +89,15 @@ the next batch of new tests; that must not happen again.
 3. In the session the server installs the asset the way a user would and runs
    its own install checks (installer exit code, files, drivers, udev rule and
    permissions, the .deb's dependency closure, codesign/notarization), then
-   runs the installed app's QA: `labrador --auto-qa <out_dir>` (on Windows
-   through the desktop-session job runner). It follows `<out_dir>/progress.log`
+   runs the installed app's QA: `labrador --auto-qa <out_dir>`, followed by
+   the request's `--auto-qa-level`, `--auto-qa-tests` and `--auto-qa-repeat`
+   when it isn't the default (on Windows through the desktop-session job runner). It follows `<out_dir>/progress.log`
    and takes host-side screendumps of the VM display every 20 s, so OS-level
    dialogs that block a run show up in the results. An app that writes no new
    progress line for 10 minutes has hung (the longest gap in a healthy run is
    the 61 s stream soak) and is stopped, recorded as an `auto_qa.run` error
-   with its last progress line; 2 h is the cap for a run that keeps going. On
+   with its last progress line; 2 h times the request's repeat count is the
+   cap for a run that keeps going. On
    Linux the app runs in a process group of its own (`setsid`, its pid in
    `app.pid`), so stopping it kills the AppImage's runtime and AppRun with it
    and leaves the wrapper that records the exit code alone.
@@ -94,8 +108,42 @@ the next batch of new tests; that must not happen again.
    one: QEMU used to abort halfway through a firmware round trip (see
    FINDINGS.md), and a stuck board would otherwise fail every later target.
 5. The install checks, the board check and the app's `report.json` are merged into
-   `results/<run-id>/<target>/report.json`; `run.json` and `index.json` feed
-   the results site.
+   `results/<run-id>/<target>/report.json` (schema 2), which is rewritten
+   while the target runs: when it starts, once the session is ready, after the
+   install checks, after every 30 s pull of the app's output and at the end.
+   It has `complete` (false until the target is finished, with a null
+   `result` until then) and `progress` (`phase`, `done`, `total`, the latest
+   progress `line`, `updated_at`); `total` is the install checks plus the
+   app's `planned` tests plus the board check, or null for builds before
+   report schema 3. `run.json` (schema 2: it also records the `request`) and
+   `index.json` carry each target's progress and live counts, so no page has
+   to open every report. A null `request` marks a run recorded before
+   requests existed.
+6. SIGTERM stops `qa run` and `qa poll` cleanly (`stop.py`). The handler only
+   sets a flag; it raises `RunStopped` at once only inside the interruptible
+   region, the body of a target's session (staging, the install, starting and
+   watching the app), whose teardown is still to come. Teardown, writing
+   results and the board check run with interruption off, the safe points
+   outside the region (between targets, lock waits, VM boot waits) check the
+   flag, and only the first SIGTERM raises. The stopped target has its app
+   stopped, its output pulled, its session torn down and the board checked;
+   it and every target after it get result `stopped`, as does the run. A run
+   stopped while it waits for the run lock records nothing, the poll doesn't
+   record a stopped run as tested, and both commands exit 143. While a run
+   holds the run lock it records `{"run_id", "pid"}` in `state/running.json`.
+7. The site queues, cancels and stops runs without ever starting or signalling
+   a process itself: as `qaweb` it drops a small JSON file into the spool,
+   `/Users/Shared/espotek-qa/requests/` (`spool.py`), and `qa dispatch`
+   (`dispatch.py`, launchd, admin account) is the only thing that acts on it.
+   The dispatcher trusts no spool file (no links followed, one-link regular
+   files of at most 4096 bytes, exact keys, `RunRequest` checks, origin
+   forced to `web`), deletes every file it reads, keeps the queue in
+   `state/queue.json` with a public view in `results/queue.json`, starts the
+   next queued request as a child `qa run --request-json` when no run holds
+   the run lock, signals the run in `state/running.json` on a stop (only
+   while the run lock is really held, so a stop works whoever started the
+   run), and exits once the spool and the queue are empty. `qa queue
+   add|list|cancel` and `qa stop` use the same spool.
 
 ## The --auto-qa contract (implemented in espotek-org/labrador)
 
@@ -114,7 +162,13 @@ labrador repo. The server depends only on this:
   (released builds up to 4d60d71) writes it once at the end. Schema 2 rewrites
   it after every test and adds `complete` (false until the run ends); the
   server pulls the output directory every 30 s, so a VM that dies keeps what
-  was recorded. Both stay supported, because old releases can be re-tested.
+  was recorded. Schema 3 adds the suite options (`level`, `selection`,
+  `repeat`, `planned[]`, and an `iteration` on every result); when a request
+  passed options, the report must be schema 3 and echo them, or the target is
+  an error saying what differed, and a build without the options exits 2 with
+  `unknown option`, which is reported with the last line of its log. The app
+  documents the options and schema 3 in `Unified_App/docs/auto-qa.md`. All
+  three schemas stay supported, because old releases can be re-tested.
   The rest of the schema: `tests[]`
   (`id, group, title, status, duration_s, message, measurements[], artifacts[]`)
   and `screenshots[]` (`id, path, caption, expect`), paths relative to `<out_dir>`
@@ -280,7 +334,13 @@ labrador repo. The server depends only on this:
 - One VM at a time: runs, image builds and `qa vm shell` all hold
   `state/vm.lock` (8 GB of RAM, 4 GB per guest).
 - `com.espotek.qa.poll` (launchd, admin account, every 15 min): `qa poll`
-- `com.espotek.qa.web` (account `qaweb`): the results site on 127.0.0.1:8890
+- `com.espotek.qa.dispatch` (launchd, admin account): `qa dispatch`, started
+  whenever the spool has a file in it (`QueueDirectories`), at boot so a queue
+  left by a reboot carries on (`RunAtLoad`), and again if it crashes; it logs
+  to `logs/dispatch.log`, and each `qa run` it starts to `logs/queue/<id>.log`
+- `com.espotek.qa.web` (account `qaweb`): the results site on 127.0.0.1:8890.
+  `qaweb` can read the results directory and add files to the spool (an ACL
+  for that one account, since `qamac` shares its group), and nothing else
 - `com.espotek.qa.tunnel` (account `qaweb`): cloudflared tunnel
   `espotek-qa-results` → `qa-results.espotek.com`
 - Secrets on the host: `/Users/Shared/espotek-qa/secrets/qamac-password`
@@ -376,9 +436,13 @@ labrador repo. The server depends only on this:
 
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,
-path safety, and a crawl of every link on every page of a results tree
-shaped like the tester's output), the report merge, closing abandoned runs
-and the cache pruning. End-to-end behaviour is only proven by a real run on
+path safety, the queue, cancel and stop controls, and a crawl of every link
+on every page of a results tree with a finished, a running and a stopped run
+and a queue), the run request from the command line to the app's arguments,
+the report merge and its live progress, stopping a run with real SIGTERMs
+through a stand-in platform, the spool's strict reading, the dispatcher's
+queue against a stand-in `qa run`, closing abandoned runs, the one-time
+results migration and the cache pruning. End-to-end behaviour is only proven by a real run on
 the tester, and the live site by `uv run scripts/check_site.py
 https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
 
@@ -393,6 +457,8 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
   served 24 Nov templates.
 - bootstrap.sh restarts the results site every time and refuses to replace
   the app while a QA run, image build or VM shell holds the run or VM lock.
+  A queued run holds the run lock like any other, so it blocks a deploy too;
+  `qa stop` (or the run page's stop control) ends it cleanly first.
 - For experiments, narrow a run with `qa run --targets ...`. Never narrow
   `[run] platforms` in the tester's config.toml: from 24 to 28 Nov 2026 it
   was left at `["macos"]`, and every scheduled release test ran macOS alone.
