@@ -40,6 +40,22 @@ tr:last-child td { border-bottom: 0; }
 .fail, .error { color: var(--fail); background: var(--fail-bg); }
 .skip, .pending { color: var(--warn); background: var(--warn-bg); }
 .running { color: var(--run); background: var(--run-bg); }
+.stopped, .cancelled, .rejected, .abandoned { color: var(--muted); background: var(--line); }
+.bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin: 6px 0; max-width: 480px; }
+.bar > span { display: block; height: 100%; background: var(--run); }
+.box { padding: 14px 16px; }
+.box + .box { border-top: 1px solid var(--line); }
+.notice { padding: 10px 14px; border-radius: 8px; margin: 0 0 16px; }
+.notice.ok { color: var(--pass); background: var(--pass-bg); }
+.notice.bad { color: var(--fail); background: var(--fail-bg); }
+form.inline { display: inline; }
+label { display: block; margin: 10px 0 4px; font-weight: 600; }
+label.check { display: inline-flex; gap: 6px; align-items: center; font-weight: 400; margin: 2px 14px 2px 0; }
+input[type=text], input[type=number], select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--text); width: 100%; max-width: 480px; }
+input[type=number] { max-width: 120px; }
+.hint { color: var(--muted); font-size: .85rem; margin: 2px 0 0; }
+button.danger { color: var(--fail); border-color: var(--fail); }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
 .shot { margin: 0; padding: 10px; }
 .shot img { width: 100%; height: auto; border-radius: 4px; border: 1px solid var(--line); display: block; background: #000; }

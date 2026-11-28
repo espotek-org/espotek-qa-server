@@ -71,9 +71,13 @@ def create_app(results_dir: Path) -> Flask:
 
     # --- pages ----------------------------------------------------------------
 
+    def running() -> list[dict]:
+        """The runs index.json shows as running, with each target's progress."""
+        return [r for r in index()["runs"] if r["status"] == "running"]
+
     @app.get("/")
     def runs():
-        return render_template("runs.html", runs=index()["runs"])
+        return render_template("runs.html", runs=index()["runs"], running=running())
 
     @app.get("/runs/<run_id>")
     def run(run_id: str):
@@ -88,13 +92,30 @@ def create_app(results_dir: Path) -> Flask:
         entry = next((t for t in summary["targets"] if t["id"] == target), None)
         if entry is None:
             abort(404)
-        # Unfinished targets have no report yet, and neither do the targets of a run that stopped
-        # early (the board couldn't be flashed before it, or the tester died during it).
-        if entry["status"] != "done" or not os.path.isfile(results_dir / run_id / target / "report.json"):
+        # A target has a report from the moment it starts (it is rewritten as it runs). Targets that
+        # haven't started have none, and neither do the targets of a run that ended early (the
+        # board couldn't be flashed before it, or the tester died or was stopped before them).
+        if not os.path.isfile(results_dir / run_id / target / "report.json"):
             return render_template("target_pending.html", run=summary, entry=entry)
         report, screens = target_report(run_id, target)
         order = {"error": 0, "fail": 1, "skip": 2, "pass": 3}
         tests = sorted(report["tests"], key=lambda t: order[t["status"]])
+        suite = report["auto_qa"]
+        # The app's plan (schema 3 builds only): what hasn't run, and with repeat, how each test fared.
+        planned = [] if suite is None or suite["planned"] is None else suite["planned"]
+        # only the app's results carry an iteration; the server's checks have none
+        ran = {(t["id"], t["iteration"]) for t in report["tests"] if "iteration" in t}
+        not_run = [p for p in planned if (p["id"], p["iteration"]) not in ran]
+        repeats = []
+        if suite is not None and suite["repeat"] is not None and suite["repeat"] > 1:
+            by_id: dict[str, dict] = {}
+            for p in planned:
+                by_id.setdefault(p["id"], {"id": p["id"], "planned": 0, "ran": 0, "passed": 0})["planned"] += 1
+            for t in report["tests"]:
+                if t["id"] in by_id:
+                    by_id[t["id"]]["ran"] += 1
+                    by_id[t["id"]]["passed"] += t["status"] == "pass"
+            repeats = list(by_id.values())
         def saved(p: str) -> bool:
             """Whether an artifact a report names was saved: reports written before 28 Nov 2026
             name the app's logs even for sessions that broke before either was copied."""
@@ -102,7 +123,7 @@ def create_app(results_dir: Path) -> Flask:
             return path is not None and os.path.isfile(path)
 
         return render_template("target.html", run=summary, entry=entry, report=report, tests=tests,
-                               screens=screens["screens"], saved=saved,
+                               not_run=not_run, repeats=repeats, screens=screens["screens"], saved=saved,
                                logs=target_files(run_id, target, "logs") + target_files(run_id, target, "auto-qa"))
 
     @app.get("/files/<path:path>")
@@ -130,6 +151,10 @@ def create_app(results_dir: Path) -> Flask:
     @app.get("/api/runs/<run_id>")
     def api_run(run_id: str):
         return jsonify(load(run_id, "run.json"))
+
+    @app.get("/api/status")
+    def api_status():
+        return jsonify({"running": running()})
 
     @app.get("/api/runs/<run_id>/<target>")
     def api_target(run_id: str, target: str):

@@ -1,6 +1,24 @@
 {% extends "base.html" %}
+{% from "_macros.html" import progress_text, progress_bar, result_pill %}
+{% block head %}{% if running %}<meta http-equiv="refresh" content="15">{% endif %}{% endblock %}
 {% block body %}
-<h1>Runs</h1>
+<h2 style="margin-top: 0;">Running now</h2>
+<div class="panel">
+  {% for r in running %}
+  <div class="box">
+    <a class="mono" href="/runs/{{ r.run_id }}">{{ r.run_id }}</a>: <span class="mono">{{ r.tag }}</span> @ <span class="mono">{{ r.commit[:7] }}</span>{% if r.full_suite is sameas false %}, partial run: {{ r.suite }}{% endif %}
+    {% for t in r.targets if t.status == 'running' %}
+    <div><a href="/runs/{{ r.run_id }}/{{ t.id }}">{{ t.id }}</a>{% if t.progress %}: {{ progress_text(t.progress) }}, {{ t.progress.phase }}{% endif %}</div>
+    {% if t.progress %}{{ progress_bar(t.progress) }}{% if t.progress.line %}<p class="msg">{{ t.progress.line }}</p>{% endif %}{% endif %}
+    {% endfor %}
+    <p class="hint">{{ r.targets | selectattr('status', 'equalto', 'done') | list | length }} of {{ r.targets | length }} targets done.</p>
+  </div>
+  {% else %}
+  <div class="box muted">Nothing is running.</div>
+  {% endfor %}
+</div>
+
+<h1 style="margin-top: 28px;">Runs</h1>
 <p class="muted">Each run installs one release in fresh environments with a real Labrador attached, then runs the installed app's own <code>--auto-qa</code>. The newest run is first.</p>
 {% if not runs %}
 <div class="panel" style="padding: 20px;">No runs yet.</div>
@@ -12,9 +30,9 @@
     <td><a class="mono" href="/runs/{{ r.run_id }}">{{ r.run_id }}</a></td>
     <td><span class="mono">{{ r.tag }}</span> @ <a class="mono" href="https://github.com/espotek-org/labrador/commit/{{ r.commit }}">{{ r.commit[:7] }}</a>
       {% if r.full_suite is sameas false %}<div class="muted" style="font-size: .82rem;">partial run: {{ r.suite }}</div>{% endif %}</td>
-    <td>{% if r.status != 'done' %}<span class="pill running">running</span>{% else %}<span class="pill {{ r.result }}">{{ r.result }}</span>{% endif %}</td>
+    <td>{{ result_pill(r.status, r.result) }}</td>
     <td>{% for t in r.targets %}
-      <a href="/runs/{{ r.run_id }}/{{ t.id }}" class="pill {{ t.result or 'pending' }}" title="{% if t.counts %}{{ t.counts.pass }} passed, {{ t.counts.fail }} failed, {{ t.counts.error }} errors, {{ t.counts.skip }} skipped{% endif %}">{{ t.id }}</a>
+      <a href="/runs/{{ r.run_id }}/{{ t.id }}" class="pill {{ t.result if t.status == 'done' else t.status }}" title="{% if t.counts %}{{ t.counts.pass }} passed, {{ t.counts.fail }} failed, {{ t.counts.error }} errors, {{ t.counts.skip }} skipped{% endif %}">{{ t.id }}</a>
     {% endfor %}</td>
     <td class="hide-sm mono">{{ r.started_at[:16].replace('T', ' ') }}</td>
   </tr>

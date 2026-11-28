@@ -1,11 +1,24 @@
 {% extends "base.html" %}
+{% from "_macros.html" import progress_text, progress_bar, result_pill %}
 {% block title %}{{ entry.id }} · {{ run.run_id }}{% endblock %}
+{% block head %}{% if not report.complete %}<meta http-equiv="refresh" content="15">{% endif %}{% endblock %}
 {% macro f(p) %}/files/{{ run.run_id }}/{{ entry.id }}/{{ p }}{% endmacro %}
 {% block body %}
 <p><a href="/runs/{{ run.run_id }}">← Run {{ run.run_id }}</a></p>
-<h1>{{ entry.id }} <span class="pill {{ report.result }}">{{ report.result }}</span></h1>
+<h1>{{ entry.id }} {{ result_pill(entry.status, entry.result) }}</h1>
+{% set p = report.progress %}
+{% if not report.complete %}
+<div class="panel box" style="margin: 8px 0 12px;">
+  <div><b>{{ progress_text(p) }}</b>, now {{ p.phase }}.</div>
+  {{ progress_bar(p) }}
+  {% if p.line %}<p class="msg">{{ p.line }}</p>{% endif %}
+  <p class="hint">Updated {{ p.updated_at.replace('T', ' ') }}. The tester rewrites this report while the target runs, and this page refreshes every 15 seconds.</p>
+</div>
+{% elif p.phase != 'finished' %}
+<p class="muted">The target {{ 'was stopped' if p.phase == 'stopped' else 'ended' }} with {{ progress_text(p) }}.</p>
+{% endif %}
 <p class="muted">
-  {{ report.counts.pass }} passed, {{ report.counts.fail }} failed, {{ report.counts.error }} errors, {{ report.counts.skip }} skipped.
+  {{ report.counts.pass }} passed, {{ report.counts.fail }} failed, {{ report.counts.error }} errors, {{ report.counts.skip }} skipped{% if not report.complete %} so far{% endif %}.
   Asset <span class="mono">{{ report.asset }}</span>{% if report.auto_qa %}, app {{ report.auto_qa.app.version }} on {{ report.auto_qa.platform.os }} {{ report.auto_qa.platform.os_version }} ({{ report.auto_qa.platform.arch }}), firmware {{ report.auto_qa.app.firmware }}{% endif %}.
   {% if entry.message %}<br><b>{{ entry.message }}</b>{% endif %}
 </p>
@@ -13,13 +26,24 @@
   {% for p in logs %}<a class="mono" href="{{ f(p) }}">{% if p == 'logs/error.txt' %}<b>{{ p }} (traceback)</b>{% else %}{{ p }}{% endif %}</a> · {% endfor %}
   <a class="mono" href="{{ f('report.json') }}">report.json</a></p>
 
-<h2>Tests</h2>
+{% if repeats %}
+<h2>Each test over {{ report.auto_qa.repeat }} iterations</h2>
+<div class="panel scroll"><table>
+  <tr><th>Test</th><th>Passed</th></tr>
+  {% for r in repeats %}
+  <tr><td class="mono">{{ r.id }}</td>
+      <td><span class="{{ 'out-of-range' if r.passed < r.ran }}">{{ r.passed }} of {{ r.planned }} passed</span>{% if r.ran < r.planned %}<span class="muted">, {{ r.ran }} run so far</span>{% endif %}</td></tr>
+  {% endfor %}
+</table></div>
+{% endif %}
+
+<h2>Tests{% if not report.complete %} so far{% endif %}</h2>
 <div class="panel scroll"><table>
   <tr><th>Status</th><th>Test</th><th>Details</th><th class="hide-sm">Time</th></tr>
   {% for t in tests %}
   <tr>
     <td><span class="pill {{ t.status }}">{{ t.status }}</span></td>
-    <td><div>{{ t.title }}</div><div class="mono muted" style="font-size: .78rem;">{{ t.id }}</div></td>
+    <td><div>{{ t.title }}</div><div class="mono muted" style="font-size: .78rem;">{{ t.id }}{% if repeats and t.iteration %} · iteration {{ t.iteration }}{% endif %}</div></td>
     <td>
       {% if t.message %}<p class="msg">{{ t.message }}</p>{% endif %}
       {% if t.measurements %}<table class="meas">
@@ -41,6 +65,17 @@
   </tr>
   {% endfor %}
 </table></div>
+
+{% if not_run %}
+<h2>{{ 'Not run yet' if not report.complete else 'Not run' }} ({{ not_run | length }})</h2>
+<p class="muted">The tests the app planned and {{ 'has not reached yet' if not report.complete else 'never ran' }}, in the order it runs them.{% if not report.complete %} The tester's board check follows them.{% endif %}</p>
+<div class="panel scroll"><table>
+  <tr><th>Test</th><th class="hide-sm">Title</th><th>Iteration</th></tr>
+  {% for p in not_run %}
+  <tr><td class="mono">{{ p.id }}{% if p.prerequisite %} <span class="muted">(prerequisite)</span>{% endif %}</td><td class="hide-sm">{{ p.title }}</td><td>{{ p.iteration }}</td></tr>
+  {% endfor %}
+</table></div>
+{% endif %}
 
 {% if report.screenshots %}
 <h2>App screenshots</h2>

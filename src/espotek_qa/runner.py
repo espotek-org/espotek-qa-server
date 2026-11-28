@@ -47,6 +47,9 @@ PULL_EVERY_S = 30
 # The release's own macOS labrador-cli, run natively on the host, puts the board on the
 # release's firmware before a run and checks it after every target.
 MAC_DMG = "Labrador-for-macOS.dmg"
+# The board check after every target (board.firmware_after), counted in a target's planned total.
+BOARD_CHECKS = 1
+SUITE_KEYS = ("level", "selection", "repeat", "planned")
 
 
 @dataclass
@@ -89,9 +92,10 @@ class Run:
             # null only in runs recorded before requests existed (scripts/migrate_results_20261128.py)
             "request": request.to_json(),
             "targets": [
+                # progress stays null for a target that never starts
                 {"id": t.id, "platform": t.platform.name, "asset": t.asset_name, "status": "pending",
-                 "result": None, "counts": None, "message": "", "started_at": None, "finished_at": None,
-                 "report": f"{t.id}/report.json"}
+                 "result": None, "counts": None, "progress": None, "message": "", "started_at": None,
+                 "finished_at": None, "report": f"{t.id}/report.json"}
                 for t in targets
             ],
         }
@@ -101,7 +105,7 @@ class Run:
         write_json(self.dir / "run.json", self.summary)
         update_index()
 
-    def _entry(self, target: Target) -> dict:
+    def entry(self, target: Target) -> dict:
         return next(e for e in self.summary["targets"] if e["id"] == target.id)
 
     def execute(self) -> bool:
@@ -117,13 +121,11 @@ class Run:
             self.save()
             return False
         for i, target in enumerate(self.targets, 1):
-            entry = self._entry(target)
-            entry["status"] = "running"
-            entry["started_at"] = now_iso()
-            self.save()
+            entry = self.entry(target)
+            entry.update(status="running", started_at=now_iso())
             log(f"[{i}/{len(self.targets)}] {target.id}")
-            result, counts, message = self._run_target(target)
-            entry.update(status="done", result=result, counts=counts, message=message, finished_at=now_iso())
+            result, message = self._run_target(target)  # keeps the entry's counts and progress current
+            entry.update(status="done", result=result, message=message, finished_at=now_iso())
             self.save()
         ok = all(e["result"] == "pass" for e in self.summary["targets"])
         self.summary.update(status="done", result="pass" if ok else "fail", finished_at=now_iso())
@@ -142,12 +144,14 @@ class Run:
         log(f"board firmware: {out.splitlines()[-1] if out else '(no output)'} (exit {r.returncode})")
         return r.returncode == 0, "already current" in out, out
 
-    def _run_target(self, target: Target) -> tuple[str, dict | None, str]:
+    def _run_target(self, target: Target) -> tuple[str, str]:
+        """Test one target; returns its result and message."""
         tdir = self.dir / target.id
         (tdir / "logs").mkdir(parents=True)
-        checks = Checks("install")
+        live = LiveReport(self, target)
+        live.update("starting the VM" if target.platform.has_image else "preparing the qamac account")
         try:
-            outcome = self._run_target_in_session(target, tdir, checks)
+            outcome = self._run_target_in_session(target, live)
         except Exception as e:  # this target broke: record it in its report and carry on with the next target
             message = f"{type(e).__name__}: {e}"
             (tdir / "logs" / "error.txt").write_text(traceback.format_exc())
@@ -159,47 +163,51 @@ class Run:
 
         # A target must leave the board as it found it: a crash mid-flash (QEMU used to abort when
         # the board re-enumerated) would otherwise poison every target after it.
-        board = Checks("board")
+        live.update("checking the board")
         ok, current, out = self.host_update_firmware()
         (tdir / "logs" / "board-firmware-after.log").write_text(out + "\n")
-        board.record("firmware_after", "The board is still on this release's firmware after the target", ok and current,
-                     "" if current else f"it wasn't, so it was reflashed before the next target: {out[-400:]}")
+        live.board.record("firmware_after", "The board is still on this release's firmware after the target",
+                          ok and current,
+                          "" if current else f"it wasn't, so it was reflashed before the next target: {out[-400:]}")
 
-        report = write_target_report(tdir, target, [checks, board], auto_qa_report=outcome.auto_qa_report,
-                                     problem=outcome.problem)
+        report = live.finish(auto_qa_report=outcome.auto_qa_report, problem=outcome.problem)
         if outcome.install_failed is not None:
-            return "fail", report["counts"], outcome.install_failed
+            return "fail", outcome.install_failed
         if outcome.problem is not None:
-            return "error", report["counts"], outcome.problem
+            return "error", outcome.problem
         assert outcome.auto_qa_report is not None
         if (outcome.auto_qa_report["result"] == "pass") != (outcome.exit_code == 0):
-            return "error", report["counts"], (f"--auto-qa exit code {outcome.exit_code} disagrees with its "
-                                               f"report.json result {outcome.auto_qa_report['result']!r}")
-        return report["result"], report["counts"], ""
+            return "error", (f"--auto-qa exit code {outcome.exit_code} disagrees with its "
+                             f"report.json result {outcome.auto_qa_report['result']!r}")
+        return report["result"], ""
 
-    def _run_target_in_session(self, target: Target, tdir: Path, checks: Checks) -> Outcome:
+    def _run_target_in_session(self, target: Target, live: LiveReport) -> Outcome:
         platform = target.platform
+        tdir = live.dir
         logs = tdir / "logs"
         asset = fetch_asset(self.release, target.asset_name)
         with flock(self.cfg.board_lock, "board"), platform.session(self.cfg, logs) as sess:
             screens = Screens(tdir / "vm-screens")  # timestamps count from the session being ready
             guest = sess.guest
             screens.take(sess, "session ready")
+            live.update("installing")
             stage = platform.stage_dir()
             guest.run(platform.mkdir_stage_cmd(), timeout=platform.command_timeout_s)
             try:
-                installed = target.install(guest, asset, checks, logs / "install.log",
+                installed = target.install(guest, asset, live.install, logs / "install.log",
                                            lambda caption: screens.take(sess, caption))
             except InstallFailed as e:
                 screens.take(sess, "install failed")
                 return Outcome(None, None, f"--auto-qa not run: {e}", install_failed=str(e))
             screens.take(sess, "installed")
+            live.update("running --auto-qa")
 
             argv = auto_qa_argv(installed.labrador, platform.abs_path("out"), self.request)
             (logs / "auto-qa.argv").write_text(json.dumps(argv) + "\n")
             platform.start_auto_qa(guest, argv)
-            outcome, exit_code, last_progress = self._watch(target, sess, screens)
+            outcome, exit_code, last_progress = self._watch(target, sess, screens, live)
             screens.take(sess, f"--auto-qa {outcome}" + (f" (exit {exit_code})" if exit_code is not None else ""))
+            live.update("collecting the output")
 
             if guest.run(platform.file_exists_cmd(platform.abs_path("auto-qa.log")), timeout=platform.command_timeout_s,
                          check=False).returncode == 0:
@@ -238,7 +246,8 @@ class Run:
     def auto_qa_timeout_s(self) -> float:
         return AUTO_QA_TIMEOUT_S * self.request.repeat
 
-    def _watch(self, target: Target, sess: Session, screens: "Screens") -> tuple[str, int | None, str]:
+    def _watch(self, target: Target, sess: Session, screens: "Screens",
+               live: LiveReport) -> tuple[str, int | None, str]:
         """Follow --auto-qa until it exits. Returns (outcome, exit code, last progress line), the
         outcome being "exited" (with its code), "never started", "stalled" or "timed out"."""
         platform = target.platform
@@ -268,7 +277,8 @@ class Run:
                     last_change = now
             if started and now - last_pull >= PULL_EVERY_S:
                 # Keep a copy outside the guest: if the VM dies, its disk goes with it.
-                pull_output(guest, platform, self.dir / target.id)
+                pull_output(guest, platform, live.dir)
+                live.update(line=last_tail)
                 last_pull = now
             if now - last_screen >= SCREEN_EVERY_S:
                 screens.take(sess, tail[:200])
@@ -358,13 +368,60 @@ def counts_of(tests: list[dict]) -> dict:
     return counts
 
 
-def write_target_report(tdir: Path, target: Target, checks: list[Checks], *, auto_qa_report: dict | None,
-                        problem: str | None) -> dict:
-    """Merge the server's checks and the app's --auto-qa report into <target>/report.json."""
-    tests = [item for group in checks for item in group.items]
+class LiveReport:
+    """A target's merged report, <target>/report.json, rewritten while the target runs so that
+    the results site can show how far it has got: once it starts, once its session is ready,
+    after the install checks, after every pull of the app's output, and at the end. The run's
+    run.json entry for the target gets the same counts and progress after every write, so
+    the run page and the runs list never need to open the report."""
+
+    def __init__(self, run: Run, target: Target):
+        self.run = run
+        self.target = target
+        self.dir = run.dir / target.id
+        self.install = Checks("install")
+        self.board = Checks("board")
+        self.phase = ""
+        self.line = ""  # the app's latest progress line
+
+    def update(self, phase: str | None = None, *, line: str | None = None) -> None:
+        """Rewrite the unfinished report with the app's report as it was last pulled."""
+        if phase is not None:
+            self.phase = phase
+        if line is not None:
+            self.line = line
+        pulled = self.dir / "auto-qa" / "report.json"  # absent until the first pull
+        self._publish(write_target_report(
+            self.dir, self.target, self.install, self.board, problem=None, complete=False,
+            auto_qa_report=json.loads(pulled.read_text()) if pulled.exists() else None,
+            phase=self.phase, line=self.line))
+
+    def finish(self, *, auto_qa_report: dict | None, problem: str | None) -> dict:
+        report = write_target_report(self.dir, self.target, self.install, self.board, auto_qa_report=auto_qa_report,
+                                     problem=problem, complete=True, phase="finished", line=self.line)
+        self._publish(report)
+        return report
+
+    def _publish(self, report: dict) -> None:
+        self.run.entry(self.target).update(counts=report["counts"], progress=report["progress"])
+        self.run.save()
+
+
+def write_target_report(tdir: Path, target: Target, install: Checks, board: Checks, *,
+                        auto_qa_report: dict | None, problem: str | None, complete: bool, phase: str,
+                        line: str) -> dict:
+    """Merge the server's checks and the app's --auto-qa report into <target>/report.json.
+    An unfinished report (complete false) has no result yet. Its progress counts every
+    result so far against the planned total: the install checks, the app's planned tests
+    and the board check after the target. Builds from before schema 3 report no plan, so
+    for them the total is null."""
+    tests = install.items + board.items
     screenshots: list[dict] = []
+    planned = None
     if auto_qa_report is not None:
         report_complete(auto_qa_report)  # validates the schema version
+        if auto_qa_report["schema_version"] >= 3:
+            planned = auto_qa_report["planned"]
         for t in auto_qa_report["tests"]:
             t = dict(t)
             t["artifacts"] = [dict(a, path=f"auto-qa/{a['path']}") for a in t["artifacts"]]
@@ -379,20 +436,33 @@ def write_target_report(tdir: Path, target: Target, checks: list[Checks], *, aut
                       "artifacts": [a for a in logs if (tdir / a["path"]).is_file()]})
     counts = counts_of(tests)
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "target": target.id,
         "platform": target.platform.name,
         "asset": target.asset_name,
-        "result": "pass" if counts["fail"] == 0 and counts["error"] == 0 else "fail",
+        "complete": complete,
+        "result": ("pass" if counts["fail"] == 0 and counts["error"] == 0 else "fail") if complete else None,
         "counts": counts,
-        "auto_qa": auto_qa_report and {k: auto_qa_report[k] for k in
-                                       ("suite", "app", "platform", "started_at", "finished_at", "result")},
+        "progress": {"phase": phase, "done": len(tests),
+                     "total": None if planned is None else len(install.items) + len(planned) + BOARD_CHECKS,
+                     "line": line, "updated_at": now_iso()},
+        "auto_qa": None if auto_qa_report is None else auto_qa_summary(auto_qa_report),
         "tests": tests,
         "screenshots": screenshots,
         "vm_screens": "vm-screens/index.json",
     }
     write_json(tdir / "report.json", report)
     return report
+
+
+def auto_qa_summary(app: dict) -> dict:
+    """What the merged report keeps of the app's own report besides its tests and screenshots.
+    The suite fields (level, selection, repeat, planned) are null for builds from before
+    schema 3, which ran their one fixed suite."""
+    summary = {k: app[k] for k in ("suite", "app", "platform", "started_at", "finished_at", "result")}
+    if app["schema_version"] >= 3:
+        return summary | {k: app[k] for k in SUITE_KEYS}
+    return summary | dict.fromkeys(SUITE_KEYS)
 
 
 class Screens:
@@ -429,6 +499,13 @@ def close_abandoned_runs() -> None:
                    "this target; whatever it recorded before then is kept")
         for entry in summary["targets"]:
             if entry["status"] != "done":
+                report_path = f.parent / entry["id"] / "report.json"
+                if report_path.exists():  # the target had started
+                    report = json.loads(report_path.read_text())
+                    report.update(complete=True, result="error",
+                                  progress=report["progress"] | {"phase": "abandoned", "updated_at": stopped})
+                    write_json(report_path, report)
+                    entry["progress"] = report["progress"]
                 entry.update(status="done", result="error", message=message, finished_at=stopped)
         summary.update(status="done", result="fail", finished_at=stopped)
         write_json(f, summary)
@@ -474,4 +551,4 @@ def index_entry(s: dict) -> dict:
             {"commit": s["release"]["commit"], "tag": s["release"]["tag"],
              "full_suite": None if request is None else request.full_suite,
              "suite": None if request is None else request.describe(),
-             "targets": [{k: t[k] for k in ("id", "result", "counts")} for t in s["targets"]]})
+             "targets": [{k: t[k] for k in ("id", "status", "result", "counts", "progress")} for t in s["targets"]]})

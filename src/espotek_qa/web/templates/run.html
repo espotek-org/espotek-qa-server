@@ -1,10 +1,10 @@
 {% extends "base.html" %}
+{% from "_macros.html" import progress_text, progress_bar, result_pill %}
 {% block title %}{{ run.run_id }} · Labrador QA{% endblock %}
-{% block head %}{% if run.status != 'done' %}<meta http-equiv="refresh" content="30">{% endif %}{% endblock %}
+{% block head %}{% if run.status != 'done' %}<meta http-equiv="refresh" content="15">{% endif %}{% endblock %}
 {% block body %}
 <p><a href="/">← All runs</a></p>
-<h1 class="mono">{{ run.run_id }}
-  {% if run.status != 'done' %}<span class="pill running">running</span>{% else %}<span class="pill {{ run.result }}">{{ run.result }}</span>{% endif %}</h1>
+<h1 class="mono">{{ run.run_id }} {{ result_pill(run.status, run.result) }}</h1>
 <p class="muted">
   Release <span class="mono">{{ run.release.tag }}</span> ({{ run.release.name }}) at
   <a class="mono" href="https://github.com/espotek-org/labrador/commit/{{ run.release.commit }}">{{ run.release.commit[:12] }}</a>,
@@ -23,8 +23,9 @@
   <tr>
     <td><a href="/runs/{{ run.run_id }}/{{ t.id }}">{{ t.id }}</a></td>
     <td class="mono">{{ t.asset }}</td>
-    <td>{% if t.status != 'done' %}<span class="pill {{ 'running' if t.status == 'running' else 'pending' }}">{{ t.status }}</span>{% else %}<span class="pill {{ t.result }}">{{ t.result }}</span>{% endif %}</td>
-    <td>{% if t.counts %}{{ t.counts.pass }} passed{% if t.counts.fail %}, <b>{{ t.counts.fail }} failed</b>{% endif %}{% if t.counts.error %}, <b>{{ t.counts.error }} errors</b>{% endif %}{% if t.counts.skip %}, {{ t.counts.skip }} skipped{% endif %}{% endif %}</td>
+    <td>{{ result_pill(t.status, t.result) }}</td>
+    <td>{% if t.status == 'running' and t.progress %}<div>{{ progress_text(t.progress) }}, {{ t.progress.phase }}</div>{{ progress_bar(t.progress) }}{% endif %}
+      {% if t.counts %}{{ t.counts.pass }} passed{% if t.counts.fail %}, <b>{{ t.counts.fail }} failed</b>{% endif %}{% if t.counts.error %}, <b>{{ t.counts.error }} errors</b>{% endif %}{% if t.counts.skip %}, {{ t.counts.skip }} skipped{% endif %}{% endif %}</td>
     <td class="msg">{{ t.message }}</td>
   </tr>
   {% endfor %}

@@ -1,34 +1,14 @@
-import json
 from pathlib import Path
 
 import pytest
+from results_tree import RUNNING, build
+
 from espotek_qa.web.app import create_app
 
 
 @pytest.fixture
 def results(tmp_path: Path) -> Path:
-    run = tmp_path / "r1"
-    (run / "linux-deb").mkdir(parents=True)
-    (run / "run.json").write_text(json.dumps({
-        "run_id": "r1", "status": "done", "result": "pass", "started_at": "2026-11-23T08:00:00+00:00",
-        "finished_at": "2026-11-23T09:00:00+00:00", 
-        "release": {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-10-22",
-                    "assets": {}},
-        "request": {"source": {"kind": "release", "ref": None}, "targets": None, "level": "quick",
-                    "tests": ["hw.gain"], "repeat": 1, "origin": "cli"},
-        "targets": [{"id": "linux-deb", "asset": "a.deb", "status": "done", "result": "pass",
-                     "counts": {"pass": 1, "fail": 0, "skip": 0, "error": 0}, "message": ""}],
-    }))
-    (run / "linux-deb" / "report.json").write_text(json.dumps({
-        "result": "pass", "counts": {"pass": 1, "fail": 0, "skip": 0, "error": 0}, "asset": "a.deb", "auto_qa": None,
-        "tests": [{"id": "t", "group": "g", "title": "T", "status": "pass", "duration_s": 1.0, "message": "",
-                   "measurements": [], "artifacts": []}], "screenshots": [],
-    }))
-    (tmp_path / "index.json").write_text(json.dumps({"runs": [{
-        "run_id": "r1", "status": "done", "result": "pass", "started_at": "2026-11-23T08:00:00+00:00",
-        "finished_at": "x", "commit": "c" * 40, "tag": "unified-continuous",
-        "targets": [{"id": "linux-deb", "result": "pass", "counts": None}]}]}))
-    return tmp_path
+    return build(tmp_path)
 
 
 @pytest.fixture
@@ -38,7 +18,7 @@ def client(results: Path):
 
 def test_pages_and_api_are_public(client):
     for path in ("/", "/runs/r1", "/runs/r1/linux-deb", "/api/runs", "/api/runs/latest", "/api/runs/r1/linux-deb",
-                 "/agents"):
+                 "/agents", "/api/status", f"/runs/{RUNNING}", f"/runs/{RUNNING}/windows11"):
         assert client.get(path).status_code == 200, path
 
 
@@ -58,6 +38,49 @@ def test_unknown_run_is_404(client):
 
 
 def test_a_partial_run_says_so(client):
-    page = client.get("/runs/r1").get_data(as_text=True)
-    assert "Suite: quick level, tests hw.gain, so this is a partial run" in page
-    assert "Started by hand with qa run." in page
+    page = client.get(f"/runs/{RUNNING}").get_data(as_text=True)
+    assert "Suite: standard level, tests hw.wiring, 3 times, so this is a partial run" in page
+    assert "Started from the queue" in page
+    assert "partial run: standard level, tests hw.wiring, 3 times" in client.get("/").get_data(as_text=True)
+
+
+def test_a_run_from_before_requests_shows_nothing_about_its_request(client):
+    assert "Suite:" not in client.get("/runs/r1").get_data(as_text=True)
+
+
+def test_a_running_target_shows_its_progress(client):
+    page = client.get(f"/runs/{RUNNING}/windows11").get_data(as_text=True)
+    assert '<meta http-equiv="refresh" content="15">' in page
+    # 3 install checks and 6 of 9 planned tests done, of 3 + 9 + the board check
+    assert "<b>9 of 13 tests completed</b>, now running --auto-qa." in page
+    assert "6/9 hw.wiring.sg2: fail (0.6 s)" in page
+    assert "Not run yet (3)" in page
+    assert "Tests so far" in page
+
+
+def test_a_repeated_run_summarises_each_test(client):
+    page = client.get(f"/runs/{RUNNING}/windows11").get_data(as_text=True)
+    assert "Each test over 3 iterations" in page
+    assert '<span class="out-of-range">1 of 3 passed</span><span class="muted">, 2 run so far</span>' in page
+
+
+def test_a_finished_target_does_not_refresh(client):
+    page = client.get("/runs/r1/windows11").get_data(as_text=True)
+    assert "http-equiv" not in page and "Not run" not in page
+
+
+def test_the_run_page_and_runs_list_show_progress(client):
+    assert "9 of 13 tests completed, running --auto-qa" in client.get(f"/runs/{RUNNING}").get_data(as_text=True)
+    home = client.get("/").get_data(as_text=True)
+    assert "Running now" in home and "9 of 13 tests completed, running --auto-qa" in home
+
+
+def test_the_status_api_lists_whats_running(client):
+    [run] = client.get("/api/status").get_json()["running"]
+    assert run["run_id"] == RUNNING
+    assert run["targets"][0]["progress"]["done"] == 9 and run["targets"][0]["progress"]["total"] == 13
+
+
+def test_an_unfinished_report_is_served_by_the_api(client):
+    body = client.get(f"/api/runs/{RUNNING}/windows11").get_json()
+    assert body["complete"] is False and body["result"] is None and len(body["auto_qa"]["planned"]) == 9

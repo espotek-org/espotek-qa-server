@@ -4,10 +4,39 @@ The site is public and read-only; no authentication. For example
   curl https://{{ host }}/api/runs/latest
 
 Endpoints (all JSON):
+  /api/status                what is running now: running[], the runs with status
+                             "running", each with its targets' status and progress
   /api/runs                  every run, newest first, with per-target results
   /api/runs/latest           the newest run's run.json
-  /api/runs/<run_id>         one run.json: release, targets[]
+  /api/runs/<run_id>         one run.json: release, request, targets[]
   /api/runs/<run_id>/<target>  that target's merged report: tests[], screenshots[], vm_screens[]
+
+A target's report exists from the moment the target starts and is rewritten
+while it runs (at least every 30 seconds while the app's tests run), so the
+last endpoint also serves an unfinished target. "complete" is false until the
+target is finished, and "result" is null until then. "progress" says how far
+it has got:
+  phase       what the tester is doing: "starting the VM", "installing",
+              "running --auto-qa", "collecting the output", "checking the
+              board", and once complete "finished", "stopped" or "abandoned"
+  done        how many results the report holds (server checks included)
+  total       how many it will hold when finished: the install checks, the
+              app's planned tests and the board check after the target. Null
+              when the build under test reports no plan (before report schema 3)
+  line        the app's latest progress line
+  updated_at  when the report was last written
+auto_qa.planned lists every test execution the app set out to do, in order,
+each with an "iteration"; the ones without a result in tests[] haven't run.
+run.json's targets[] carry the same progress and counts. A target that hasn't
+started has progress null and no report (404).
+
+A run's "request" says what it was asked to test: source (kind "release" with
+a tag, or "qa-release" with a qa/<name> branch), targets (null: every enabled
+target), level, tests (null: every test of the level), repeat and origin
+("cli", "poll" or "web"). A run whose request isn't the standard or thorough
+level, every test, once, is partial: its pass doesn't mean the release passed.
+In /api/runs, full_suite is false for a partial run and suite describes it.
+A null request means the run was recorded before requests existed.
 
 Files: /files/<run_id>/<target>/<path> serves any artifact named in a
 report (paths in report.json are relative to /files/<run_id>/<target>/).
@@ -33,3 +62,6 @@ How to review a run:
 4. A target with result "error" means the run itself broke (VM, install, or
    --auto-qa crashed, hung or isn't supported by that build); read its message
    and logs/auto-qa.log first.
+5. While a run is going, poll /api/status (every 30 seconds is plenty) and
+   read a target's report as it fills in; its failures so far are already
+   in tests[].

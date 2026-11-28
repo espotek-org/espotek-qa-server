@@ -1,0 +1,139 @@
+"""A results tree shaped like the tester's output, for the web tests and the link crawl.
+
+r1 is a finished run from before requests existed: a Windows target with plots, screenshots,
+VM screens and a NaN measurement, a macOS target without VM logs, a target whose session
+broke, and one that ended without a report. RUNNING is a partial run in progress: a Windows
+target halfway through a schema 3 report repeated three times, and a target still pending.
+The live report is written by the runner's own code."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from autoqa_fixtures import IDS, planned, schema3
+
+from espotek_qa.checks import Checks
+from espotek_qa.runner import index_entry, write_target_report
+
+RUNNING = "20261128-090000-ddddddd"
+COUNTS = {"pass": 1, "fail": 1, "skip": 0, "error": 0}
+RELEASE = {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-11-27T00:00:00Z",
+           "assets": {"Labrador-for-Windows.exe": {"size": 4e7, "sha256": "a" * 64, "updated_at": "2026-11-27T00:00"}}}
+FINISHED = {"phase": "finished", "done": 2, "total": None, "line": "", "updated_at": "2026-11-28T01:00:00+00:00"}
+RUNNING_REQUEST = {"source": {"kind": "qa-release", "ref": "qa/suite-next"}, "targets": ["windows11", "macos"],
+                   "level": "standard", "tests": ["hw.wiring"], "repeat": 3, "origin": "web"}
+
+
+def write(path: Path, data: dict | str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(data if isinstance(data, str) else json.dumps(data))
+
+
+def finished_report(result: str, tests: list[dict], screenshots: list[dict]) -> dict:
+    return {"schema_version": 2, "complete": True, "result": result, "counts": COUNTS, "progress": FINISHED,
+            "asset": "a", "auto_qa": None, "tests": tests, "screenshots": screenshots}
+
+
+def entry(target: str, status: str, result: str | None, *, counts: dict | None = COUNTS,
+          progress: dict | None = FINISHED, message: str = "") -> dict:
+    return {"id": target, "asset": "a", "status": status, "result": result, "counts": counts, "progress": progress,
+            "message": message}
+
+
+def run_json(run_id: str, status: str, result: str | None, request: dict | None, targets: list[dict]) -> dict:
+    return {"schema_version": 2, "run_id": run_id, "status": status, "result": result, "release": RELEASE,
+            "request": request, "started_at": "2026-11-28T00:00:00+00:00",
+            "finished_at": None if status == "running" else "2026-11-28T02:00:00+00:00", "targets": targets}
+
+
+class Platform:
+    name = "windows11"
+
+
+class Target:
+    id = "windows11"
+    asset_name = "Labrador-for-Windows.exe"
+    platform = Platform()
+
+
+def finished_run(results: Path) -> dict:
+    run = results / "r1"
+    targets = []
+
+    w = run / "windows11"
+    for p in ("logs/install.log", "logs/auto-qa.log", "logs/inno-install.log", "logs/serial.log", "logs/vmware.log",
+              "auto-qa/progress.log", "auto-qa/plots/hw_trigger_CH1.png", "auto-qa/captures/hw_trigger.csv",
+              "auto-qa/screenshots/gui_desktop.png", "vm-screens/0000.png"):
+        write(w / p, "x")
+    write(w / "vm-screens" / "index.json", {"screens": [{"path": "vm-screens/0000.png", "t_s": 0.0, "caption": "c"}]})
+    write(w / "report.json", finished_report("fail", [
+        {"id": "hw.trigger.ch1_rising", "group": "hw", "title": "t", "status": "fail", "duration_s": 2.0,
+         "message": "scp qa@192.0.2.1:qa-run/out failed",
+         "measurements": [
+             # NaN in the app arrives as null
+             {"name": "crossing", "unit": "s", "value": None, "expected": 0, "min": -8e-6, "max": 8e-6},
+             {"name": "firmware", "unit": "", "value": "0x000d", "expected": "0x000d", "min": None, "max": None},
+             {"name": "freq", "unit": "Hz", "value": 2030.6, "expected": 1994.7, "min": 1992.7, "max": 1996.7}],
+         "artifacts": [{"path": "auto-qa/plots/hw_trigger_CH1.png", "kind": "png", "caption": "plot"},
+                       {"path": "auto-qa/captures/hw_trigger.csv", "kind": "csv", "caption": "capture"},
+                       {"path": "logs/inno-install.log", "kind": "log", "caption": "Inno Setup log"}]},
+        {"id": "install.files", "group": "install", "title": "i", "status": "pass", "duration_s": 0.1,
+         "message": "", "measurements": [], "artifacts": []}],
+        [{"id": "gui.desktop", "path": "auto-qa/screenshots/gui_desktop.png", "caption": "c", "expect": "e"}]))
+    targets.append(entry("windows11", "done", "fail"))
+
+    # macOS runs natively: no serial or VMware logs, no VM screens
+    m = run / "macos"
+    for p in ("logs/install.log", "logs/auto-qa.log", "auto-qa/progress.log"):
+        write(m / p, "x")
+    write(m / "report.json", finished_report("pass", [], []))
+    targets.append(entry("macos", "done", "pass"))
+
+    # a target whose session broke before --auto-qa wrote anything
+    e = run / "linux-deb"
+    for p in ("logs/install.log", "logs/error.txt"):
+        write(e / p, "x")
+    # reports from before 28 Nov 2026 name the app's logs even when neither was saved
+    write(e / "report.json", finished_report("error", [
+        {"id": "auto_qa.run", "group": "auto_qa", "title": "t", "status": "error", "duration_s": 0,
+         "message": "the VM died", "measurements": [],
+         "artifacts": [{"path": "logs/auto-qa.log", "kind": "log", "caption": "app stdout/stderr"}]}], []))
+    targets.append(entry("linux-deb", "done", "error", message="the VM died"))
+
+    # a target of a run that ended early ends without a report
+    targets.append(entry("windows10", "done", "error", counts=None, progress=None,
+                         message="the tester stopped during this run"))
+    summary = run_json("r1", "done", "fail", None, targets)
+    write(run / "run.json", summary)
+    return summary
+
+
+def running_run(results: Path) -> dict:
+    run = results / RUNNING
+    w = run / "windows11"
+    install = Checks("install")
+    for i in range(3):
+        install.record(f"check{i}", "an install check", True)
+    # hw.wiring selects both wiring tests, which need hw.board.present; the plan runs three times
+    plan = planned(IDS[:3], repeat=3, prerequisites=("hw.board.present",))
+    app = schema3(plan, 6, selection=["hw.wiring"], repeat=3, failing=(("hw.wiring.sg2", 2),))
+    for t in app["tests"]:
+        for a in t["artifacts"]:
+            write(w / "auto-qa" / a["path"], "x")
+    write(w / "auto-qa" / "screenshots" / "desktop.png", "x")
+    write(w / "logs" / "install.log", "x")
+    report = write_target_report(w, Target(), install, Checks("board"), auto_qa_report=app, problem=None,
+                                 complete=False, phase="running --auto-qa",
+                                 line="[   20.1 s] 6/9 hw.wiring.sg2: fail (0.6 s)")
+    targets = [entry("windows11", "running", None, counts=report["counts"], progress=report["progress"]),
+               entry("macos", "pending", None, counts=None, progress=None)]
+    summary = run_json(RUNNING, "running", None, RUNNING_REQUEST, targets)
+    write(run / "run.json", summary)
+    return summary
+
+
+def build(results: Path) -> Path:
+    runs = [running_run(results), finished_run(results)]  # newest first, as update_index writes it
+    write(results / "index.json", {"runs": [index_entry(s) for s in runs]})
+    return results

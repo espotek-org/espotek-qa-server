@@ -1,6 +1,6 @@
 """Every link on every page of the results site leads somewhere: a results tree shaped like the
-tester's real output (a Windows target with plots, screenshots, VM screens and a NaN measurement,
-a macOS target without VM logs, a target that broke, one still pending) is crawled page by page."""
+tester's real output (results_tree.py: a finished run with every kind of target, and a partial
+run in progress) is crawled page by page."""
 
 import json
 import os
@@ -10,85 +10,14 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
+from results_tree import RUNNING, build
+
 from espotek_qa.guest import make_public
 from espotek_qa.web.app import create_app
 
-COUNTS = {"pass": 1, "fail": 1, "skip": 0, "error": 0}
-RELEASE = {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-11-27T00:00:00Z",
-           "assets": {"Labrador-for-Windows.exe": {"size": 4e7, "sha256": "a" * 64, "updated_at": "2026-11-27T00:00"}}}
-
-
-def write(path: Path, data: dict | str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(data if isinstance(data, str) else json.dumps(data))
-
-
-def report(result: str, tests: list[dict], screenshots: list[dict]) -> dict:
-    return {"result": result, "counts": COUNTS, "asset": "a", "auto_qa": None, "tests": tests,
-            "screenshots": screenshots}
-
-
 @pytest.fixture
 def results(tmp_path: Path) -> Path:
-    run = tmp_path / "r1"
-    targets = []
-
-    # Windows: everything the app writes, as pulled off the guest
-    w = run / "windows11"
-    for p in ("logs/install.log", "logs/auto-qa.log", "logs/inno-install.log", "logs/serial.log", "logs/vmware.log",
-              "auto-qa/progress.log", "auto-qa/plots/hw_trigger_CH1.png", "auto-qa/captures/hw_trigger.csv",
-              "auto-qa/screenshots/gui_desktop.png", "vm-screens/0000.png"):
-        write(w / p, "x")
-    write(w / "vm-screens" / "index.json", {"screens": [{"path": "vm-screens/0000.png", "t_s": 0.0, "caption": "c"}]})
-    write(w / "report.json", report("fail", [
-        {"id": "hw.trigger.ch1_rising", "group": "hw", "title": "t", "status": "fail", "duration_s": 2.0,
-         "message": "scp qa@192.0.2.1:qa-run/out failed",
-         "measurements": [
-             # NaN in the app arrives as null
-             {"name": "crossing", "unit": "s", "value": None, "expected": 0, "min": -8e-6, "max": 8e-6},
-             {"name": "firmware", "unit": "", "value": "0x000d", "expected": "0x000d", "min": None, "max": None},
-             {"name": "freq", "unit": "Hz", "value": 2030.6, "expected": 1994.7, "min": 1992.7, "max": 1996.7}],
-         "artifacts": [{"path": "auto-qa/plots/hw_trigger_CH1.png", "kind": "png", "caption": "plot"},
-                       {"path": "auto-qa/captures/hw_trigger.csv", "kind": "csv", "caption": "capture"},
-                       {"path": "logs/inno-install.log", "kind": "log", "caption": "Inno Setup log"}]},
-        {"id": "install.files", "group": "install", "title": "i", "status": "pass", "duration_s": 0.1,
-         "message": "", "measurements": [], "artifacts": []}],
-        [{"id": "gui.desktop", "path": "auto-qa/screenshots/gui_desktop.png", "caption": "c", "expect": "e"}]))
-    targets.append({"id": "windows11", "asset": "a", "status": "done", "result": "fail", "counts": COUNTS,
-                    "message": ""})
-
-    # macOS runs natively: no serial or VMware logs, no VM screens
-    m = run / "macos"
-    for p in ("logs/install.log", "logs/auto-qa.log", "auto-qa/progress.log"):
-        write(m / p, "x")
-    write(m / "report.json", report("pass", [], []))
-    targets.append({"id": "macos", "asset": "a", "status": "done", "result": "pass", "counts": COUNTS,
-                    "message": ""})
-
-    # a target whose session broke before --auto-qa wrote anything
-    e = run / "linux-deb"
-    for p in ("logs/install.log", "logs/error.txt"):
-        write(e / p, "x")
-    # reports from before 28 Nov 2026 name the app's logs even when neither was saved
-    write(e / "report.json", report("error", [
-        {"id": "auto_qa.run", "group": "auto_qa", "title": "t", "status": "error", "duration_s": 0,
-         "message": "the VM died", "measurements": [],
-         "artifacts": [{"path": "logs/auto-qa.log", "kind": "log", "caption": "app stdout/stderr"}]}], []))
-    targets.append({"id": "linux-deb", "asset": "a", "status": "done", "result": "error", "counts": COUNTS,
-                    "message": "the VM died"})
-
-    targets.append({"id": "linux-appimage", "asset": "a", "status": "pending", "result": None, "counts": None,
-                    "message": ""})
-    # a target of a run that stopped early ends without a report
-    targets.append({"id": "windows10", "asset": "a", "status": "done", "result": "error", "counts": None,
-                    "message": "the tester stopped during this run"})
-    write(run / "run.json", {"run_id": "r1", "status": "running", "result": None, "release": RELEASE,
-                             "request": None, "started_at": "2026-11-28T00:00:00+00:00", "finished_at": None, "targets": targets})
-    write(tmp_path / "index.json", {"runs": [{
-        "run_id": "r1", "status": "running", "result": None, "started_at": "2026-11-28T00:00:00+00:00",
-        "finished_at": None, "commit": "c" * 40, "tag": "unified-continuous",
-        "targets": [{"id": t["id"], "result": t["result"], "counts": t["counts"]} for t in targets]}]})
-    return tmp_path
+    return build(tmp_path)
 
 
 class Links(HTMLParser):
@@ -102,7 +31,8 @@ class Links(HTMLParser):
 
 def test_every_link_on_every_page_resolves(results: Path):
     client = create_app(results).test_client()
-    seen = {"/", "/agents", "/api/runs", "/api/runs/latest", "/api/runs/r1", "/api/runs/r1/windows11"}
+    seen = {"/", "/agents", "/api/runs", "/api/runs/latest", "/api/runs/r1", "/api/runs/r1/windows11",
+            "/api/status", f"/api/runs/{RUNNING}/windows11"}
     queue = sorted(seen)
     broken = []
     while queue:
@@ -126,6 +56,8 @@ def test_every_link_on_every_page_resolves(results: Path):
     assert "/files/r1/windows11/auto-qa/plots/hw_trigger_CH1.png" in seen
     assert "/files/r1/windows11/logs/vmware.log" in seen
     assert "/files/r1/linux-deb/logs/error.txt" in seen
+    assert f"/runs/{RUNNING}/macos" in seen  # the pending target's page
+    assert f"/files/{RUNNING}/windows11/auto-qa/plots/hw.wiring.sg2.png" in seen
     assert not any(p.startswith("/files/r1/macos/logs/") and p.endswith(("serial.log", "vmware.log")) for p in seen)
 
 

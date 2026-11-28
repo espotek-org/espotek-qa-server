@@ -1,0 +1,12 @@
+{# A target's progress (run.json entries, index.json and reports all carry the same object) #}
+{% macro progress_text(p) -%}
+  {%- if p.total %}{{ p.done }} of {{ p.total }} tests completed{% else %}{{ p.done }} tests completed{% endif -%}
+{%- endmacro %}
+
+{% macro progress_bar(p) -%}
+  {%- if p.total %}<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="{{ p.total }}" aria-valuenow="{{ p.done }}"><span style="width: {{ [100, (100 * p.done / p.total) | round(1)] | min }}%"></span></div>{% endif -%}
+{%- endmacro %}
+
+{% macro result_pill(status, result) -%}
+  {%- if status != 'done' %}<span class="pill {{ 'running' if status == 'running' else 'pending' }}">{{ status }}</span>{% else %}<span class="pill {{ result }}">{{ result }}</span>{% endif -%}
+{%- endmacro %}
