@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import stop
 from .config import PATHS, log
 
 
@@ -125,6 +126,7 @@ class Guest:
                 return
             if alive is not None and not alive():
                 raise RuntimeError(f"{self.name}: VM exited while waiting for ssh")
+            stop.check()  # a safe point: the session that booted the guest tears it down
             now = time.monotonic()
             if now > deadline:
                 raise TimeoutError(f"{self.name}: no ssh after {timeout:.0f}s")

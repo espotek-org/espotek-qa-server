@@ -66,6 +66,11 @@ class Paths:
         """One QA run at a time."""
         return self.state / "run.lock"
 
+    @property
+    def running(self) -> Path:
+        """{"run_id", "pid"} of the run holding the run lock, while it holds it."""
+        return self.state / "running.json"
+
 
 PATHS = Paths(QA_HOME)
 

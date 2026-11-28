@@ -20,6 +20,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import stop
 from .checks import Checks, InstallFailed
 from .config import PATHS, Config, log
 from .diskimage import attached
@@ -29,6 +30,7 @@ from .release import Release, fetch_asset, fetch_qa_release, fetch_release, prun
 from .locks import flock
 from .request import RunRequest, Source
 from .session import Session
+from .stop import RunStopped
 
 # The cap on one run of --auto-qa, multiplied by the request's repeat count.
 AUTO_QA_TIMEOUT_S = 2 * 3600
@@ -58,6 +60,7 @@ class Outcome:
     exit_code: int | None
     problem: str | None  # why --auto-qa produced no usable report
     install_failed: str | None = None
+    stopped: str | None = None  # the run was asked to stop during this target: what happened
 
 
 def now_iso() -> str:
@@ -108,30 +111,44 @@ class Run:
     def entry(self, target: Target) -> dict:
         return next(e for e in self.summary["targets"] if e["id"] == target.id)
 
-    def execute(self) -> bool:
+    def execute(self) -> None:
+        """Test every target in turn. The run's result is pass, fail, or stopped when it was
+        asked to stop (SIGTERM): the target it was on is stopped cleanly, and the targets
+        after it don't start."""
         log(f"run {self.id}: release {self.release.tag} @ {self.release.commit[:12]}, "
             f"targets {[t.id for t in self.targets]}, {self.request.describe()}")
-        ok, _, out = self.host_update_firmware()
-        if not ok:
-            message = f"the board couldn't be put on this release's firmware before the run: {out[-300:]}"
-            log(f"run {self.id}: {message}")
+        try:
+            stop.check()
+            ok, _, out = self.host_update_firmware()
+            if not ok:
+                message = f"the board couldn't be put on this release's firmware before the run: {out[-300:]}"
+                log(f"run {self.id}: {message}")
+                for entry in self.summary["targets"]:
+                    entry.update(status="done", result="error", message=message, finished_at=now_iso())
+                self.summary.update(status="done", result="fail", finished_at=now_iso())
+                self.save()
+                return
+            for i, target in enumerate(self.targets, 1):
+                stop.check()  # a safe point between targets
+                entry = self.entry(target)
+                entry.update(status="running", started_at=now_iso())
+                log(f"[{i}/{len(self.targets)}] {target.id}")
+                result, message = self._run_target(target)  # keeps the entry's counts and progress current
+                entry.update(status="done", result=result, message=message, finished_at=now_iso())
+                self.save()
+        except RunStopped:
             for entry in self.summary["targets"]:
-                entry.update(status="done", result="error", message=message, finished_at=now_iso())
-            self.summary.update(status="done", result="fail", finished_at=now_iso())
+                if entry["status"] != "done":
+                    entry.update(status="done", result="stopped", finished_at=now_iso(),
+                                 message="not started: the run was stopped before this target")
+            self.summary.update(status="done", result="stopped", finished_at=now_iso())
             self.save()
-            return False
-        for i, target in enumerate(self.targets, 1):
-            entry = self.entry(target)
-            entry.update(status="running", started_at=now_iso())
-            log(f"[{i}/{len(self.targets)}] {target.id}")
-            result, message = self._run_target(target)  # keeps the entry's counts and progress current
-            entry.update(status="done", result=result, message=message, finished_at=now_iso())
-            self.save()
+            log(f"run {self.id}: STOPPED on request")
+            return
         ok = all(e["result"] == "pass" for e in self.summary["targets"])
         self.summary.update(status="done", result="pass" if ok else "fail", finished_at=now_iso())
         self.save()
         log(f"run {self.id}: {self.summary['result'].upper()}")
-        return ok
 
     def host_update_firmware(self) -> tuple[bool, bool, str]:
         """Run the release's macOS `labrador-cli update-firmware` on the host. Returns
@@ -152,6 +169,11 @@ class Run:
         live.update("starting the VM" if target.platform.has_image else "preparing the qamac account")
         try:
             outcome = self._run_target_in_session(target, live)
+        except RunStopped:
+            # at a safe point before the session was ready (waiting for the board or VM lock, or for
+            # the VM to boot); the session, if it had begun, has torn itself down
+            log(f"{target.id}: stopped on request before its session was ready")
+            outcome = Outcome(None, None, None, stopped="stopped on request before the target's session was ready")
         except Exception as e:  # this target broke: record it in its report and carry on with the next target
             message = f"{type(e).__name__}: {e}"
             (tdir / "logs" / "error.txt").write_text(traceback.format_exc())
@@ -159,7 +181,11 @@ class Run:
             pulled = tdir / "auto-qa" / "report.json"
             partial = json.loads(pulled.read_text()) if pulled.exists() else None
             held = f"; the report keeps the {len(partial['tests'])} tests recorded before that" if partial else ""
-            outcome = Outcome(partial, None, f"the run broke before --auto-qa finished: {message}{held}")
+            if stop.requested():  # it broke while being stopped, so the stop is what the target records
+                outcome = Outcome(partial, None, None,
+                                  stopped=f"stopped on request, and then the cleanup broke: {message}{held}")
+            else:
+                outcome = Outcome(partial, None, f"the run broke before --auto-qa finished: {message}{held}")
 
         # A target must leave the board as it found it: a crash mid-flash (QEMU used to abort when
         # the board re-enumerated) would otherwise poison every target after it.
@@ -170,7 +196,10 @@ class Run:
                           ok and current,
                           "" if current else f"it wasn't, so it was reflashed before the next target: {out[-400:]}")
 
-        report = live.finish(auto_qa_report=outcome.auto_qa_report, problem=outcome.problem)
+        report = live.finish(auto_qa_report=outcome.auto_qa_report, problem=outcome.problem,
+                             stopped=outcome.stopped is not None)
+        if outcome.stopped is not None:
+            return "stopped", outcome.stopped
         if outcome.install_failed is not None:
             return "fail", outcome.install_failed
         if outcome.problem is not None:
@@ -186,26 +215,38 @@ class Run:
         tdir = live.dir
         logs = tdir / "logs"
         asset = fetch_asset(self.release, target.asset_name)
-        with flock(self.cfg.board_lock, "board"), platform.session(self.cfg, logs) as sess:
+        stage = platform.stage_dir()
+        with flock(self.cfg.board_lock, "board", on_wait=stop.check), platform.session(self.cfg, logs) as sess:
             screens = Screens(tdir / "vm-screens")  # timestamps count from the session being ready
             guest = sess.guest
-            screens.take(sess, "session ready")
-            live.update("installing")
-            stage = platform.stage_dir()
-            guest.run(platform.mkdir_stage_cmd(), timeout=platform.command_timeout_s)
+            app_started = False
+            stopped_while = None
             try:
-                installed = target.install(guest, asset, live.install, logs / "install.log",
-                                           lambda caption: screens.take(sess, caption))
-            except InstallFailed as e:
-                screens.take(sess, "install failed")
-                return Outcome(None, None, f"--auto-qa not run: {e}", install_failed=str(e))
-            screens.take(sess, "installed")
-            live.update("running --auto-qa")
+                # SIGTERM may interrupt any of this; the session's teardown is still to come.
+                with stop.interruptible():
+                    screens.take(sess, "session ready")
+                    live.update("installing")
+                    guest.run(platform.mkdir_stage_cmd(), timeout=platform.command_timeout_s)
+                    try:
+                        installed = target.install(guest, asset, live.install, logs / "install.log",
+                                                   lambda caption: screens.take(sess, caption))
+                    except InstallFailed as e:
+                        screens.take(sess, "install failed")
+                        return Outcome(None, None, f"--auto-qa not run: {e}", install_failed=str(e))
+                    screens.take(sess, "installed")
+                    live.update("running --auto-qa")
 
-            argv = auto_qa_argv(installed.labrador, platform.abs_path("out"), self.request)
-            (logs / "auto-qa.argv").write_text(json.dumps(argv) + "\n")
-            platform.start_auto_qa(guest, argv)
-            outcome, exit_code, last_progress = self._watch(target, sess, screens, live)
+                    argv = auto_qa_argv(installed.labrador, platform.abs_path("out"), self.request)
+                    (logs / "auto-qa.argv").write_text(json.dumps(argv) + "\n")
+                    platform.start_auto_qa(guest, argv)
+                    app_started = True
+                    outcome, exit_code, last_progress = self._watch(target, sess, screens, live)
+            except RunStopped:
+                stopped_while = live.phase
+                log(f"{target.id}: stopped on request while {stopped_while}")
+                if app_started:
+                    platform.stop_auto_qa(guest)
+                outcome, exit_code, last_progress = "stopped", None, live.line
             screens.take(sess, f"--auto-qa {outcome}" + (f" (exit {exit_code})" if exit_code is not None else ""))
             live.update("collecting the output")
 
@@ -218,6 +259,10 @@ class Run:
                 pull_output(guest, platform, tdir)
             have_report = (tdir / "auto-qa" / "report.json").exists()
 
+        report = json.loads((tdir / "auto-qa" / "report.json").read_text()) if have_report else None
+        if stopped_while is not None:
+            held = f"; the report keeps the {len(report['tests'])} tests the app recorded before that" if report else ""
+            return Outcome(report, None, None, stopped=f"stopped on request while {stopped_while}{held}")
         options = self.request.auto_qa_args()
         if outcome == "exited" and exit_code == 2 and options and not have_progress:
             problem = options_refused(options, (logs / "auto-qa.log").read_text())
@@ -233,7 +278,6 @@ class Run:
             problem = f"--auto-qa exited {exit_code} without writing report.json"
         else:
             problem = None
-        report = json.loads((tdir / "auto-qa" / "report.json").read_text()) if have_report else None
         if problem is None and report is not None and not report_complete(report):
             problem = f"--auto-qa exited {exit_code} before finishing; its report holds {len(report['tests'])} tests"
         if problem is None and report is not None:
@@ -396,9 +440,10 @@ class LiveReport:
             auto_qa_report=json.loads(pulled.read_text()) if pulled.exists() else None,
             phase=self.phase, line=self.line))
 
-    def finish(self, *, auto_qa_report: dict | None, problem: str | None) -> dict:
+    def finish(self, *, auto_qa_report: dict | None, problem: str | None, stopped: bool) -> dict:
         report = write_target_report(self.dir, self.target, self.install, self.board, auto_qa_report=auto_qa_report,
-                                     problem=problem, complete=True, phase="finished", line=self.line)
+                                     problem=problem, complete=True, stopped=stopped,
+                                     phase="stopped" if stopped else "finished", line=self.line)
         self._publish(report)
         return report
 
@@ -409,9 +454,10 @@ class LiveReport:
 
 def write_target_report(tdir: Path, target: Target, install: Checks, board: Checks, *,
                         auto_qa_report: dict | None, problem: str | None, complete: bool, phase: str,
-                        line: str) -> dict:
+                        line: str, stopped: bool = False) -> dict:
     """Merge the server's checks and the app's --auto-qa report into <target>/report.json.
-    An unfinished report (complete false) has no result yet. Its progress counts every
+    An unfinished report (complete false) has no result yet, and a finished one of a target
+    that was stopped has the result "stopped". Its progress counts every
     result so far against the planned total: the install checks, the app's planned tests
     and the board check after the target. Builds from before schema 3 report no plan, so
     for them the total is null."""
@@ -441,7 +487,8 @@ def write_target_report(tdir: Path, target: Target, install: Checks, board: Chec
         "platform": target.platform.name,
         "asset": target.asset_name,
         "complete": complete,
-        "result": ("pass" if counts["fail"] == 0 and counts["error"] == 0 else "fail") if complete else None,
+        "result": (None if not complete else "stopped" if stopped
+                   else "pass" if counts["fail"] == 0 and counts["error"] == 0 else "fail"),
         "counts": counts,
         "progress": {"phase": phase, "done": len(tests),
                      "total": None if planned is None else len(install.items) + len(planned) + BOARD_CHECKS,
@@ -524,13 +571,24 @@ def resolve_release(cfg: Config, source: Source) -> Release:
 
 def run_release(cfg: Config, request: RunRequest) -> Run:
     """Test what the request asks for. The release is looked up once the run lock is held, so a
-    request that waited behind another run tests the build that is current when it starts."""
+    request that waited behind another run tests the build that is current when it starts.
+    Raises RunStopped if it is asked to stop before the run starts (waiting for the lock or
+    looking up the release), in which case nothing is recorded."""
     targets = targets_for(cfg, None if request.targets is None else list(request.targets))
-    with flock(PATHS.run_lock, "run"):
+    with flock(PATHS.run_lock, "run", on_wait=stop.check):
+        stop.check()
         close_abandoned_runs()
         prune_release_cache()
-        run = Run(cfg, request, resolve_release(cfg, request.source), targets)
-        run.execute()
+        release = resolve_release(cfg, request.source)
+        stop.check()
+        run = Run(cfg, request, release, targets)
+        # Which process to signal to stop this run (`qa stop`, the dispatcher). Only valid while
+        # the run lock is held: a process that dies leaves the file, and the lock goes with it.
+        write_json(PATHS.running, {"run_id": run.id, "pid": os.getpid()})
+        try:
+            run.execute()
+        finally:
+            PATHS.running.unlink()
         return run
 
 

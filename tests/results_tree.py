@@ -4,7 +4,8 @@ r1 is a finished run from before requests existed: a Windows target with plots, 
 VM screens and a NaN measurement, a macOS target without VM logs, a target whose session
 broke, and one that ended without a report. RUNNING is a partial run in progress: a Windows
 target halfway through a schema 3 report repeated three times, and a target still pending.
-The live report is written by the runner's own code."""
+STOPPED was stopped on request during its first target, so its second never started. The
+reports of both are written by the runner's own code."""
 
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from espotek_qa.checks import Checks
 from espotek_qa.runner import index_entry, write_target_report
 
 RUNNING = "20261128-090000-ddddddd"
+STOPPED = "20261128-070000-ddddddd"
 COUNTS = {"pass": 1, "fail": 1, "skip": 0, "error": 0}
 RELEASE = {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-11-27T00:00:00Z",
            "assets": {"Labrador-for-Windows.exe": {"size": 4e7, "sha256": "a" * 64, "updated_at": "2026-11-27T00:00"}}}
@@ -133,7 +135,31 @@ def running_run(results: Path) -> dict:
     return summary
 
 
+def stopped_run(results: Path) -> dict:
+    run = results / STOPPED
+    w = run / "windows11"
+    write(w / "logs" / "install.log", "x")
+    install, board = Checks("install"), Checks("board")
+    install.record("check0", "an install check", True)
+    board.record("firmware_after", "The board is still on this release's firmware after the target", True)
+    app = schema3(planned(IDS), 5)
+    for p in [a["path"] for t in app["tests"] for a in t["artifacts"]] + ["screenshots/desktop.png"]:
+        write(w / "auto-qa" / p, "x")
+    report = write_target_report(w, Target(), install, board, auto_qa_report=app, problem=None, complete=True,
+                                 stopped=True, phase="stopped", line="[   30.0 s] 5/13 hw.siggen.ch1.sine_831hz: pass")
+    message = "stopped on request while running --auto-qa; the report keeps the 5 tests the app recorded before that"
+    targets = [entry("windows11", "done", "stopped", counts=report["counts"], progress=report["progress"],
+                     message=message),
+               entry("macos", "done", "stopped", counts=None, progress=None,
+                     message="not started: the run was stopped before this target")]
+    summary = run_json(STOPPED, "done", "stopped", RUNNING_REQUEST | {"tests": None, "repeat": 1, "origin": "cli"},
+                       targets)
+    write(run / "run.json", summary)
+    return summary
+
+
 def build(results: Path) -> Path:
-    runs = [running_run(results), finished_run(results)]  # newest first, as update_index writes it
+    # newest first, as update_index writes it
+    runs = [running_run(results), stopped_run(results), finished_run(results)]
     write(results / "index.json", {"runs": [index_entry(s) for s in runs]})
     return results

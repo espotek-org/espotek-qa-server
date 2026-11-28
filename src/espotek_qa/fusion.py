@@ -18,11 +18,12 @@ import struct
 import subprocess
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import stop
 from .config import PATHS, Config, log
 from .locks import flock
 
@@ -175,12 +176,12 @@ class DistinctScreens:
 
 
 @contextmanager
-def one_vm() -> Iterator[None]:
+def one_vm(*, on_wait: Callable[[], None] | None = None) -> Iterator[None]:
     """Hold the VM lock (one VM at a time: there is RAM for one guest) with no VM running.
     A VM still running once the lock is held was left by a process that died without
     stopping it (a killed `qa run` leaves its VM up, holding the board and half the RAM),
     so it is powered off."""
-    with flock(PATHS.vm_lock, "VM"):
+    with flock(PATHS.vm_lock, "VM", on_wait=on_wait):
         out = subprocess.run([str(VMRUN), "list"], capture_output=True, text=True, timeout=60, check=True).stdout
         for vmx in out.splitlines()[1:]:  # after "Total running VMs: N"
             log(f"powering off {vmx}, left running by a process that died")
@@ -240,6 +241,7 @@ class Vm:
                 return ip
             if not self.running():
                 raise RuntimeError(f"{self.spec.name}: VM stopped before it got an address")
+            stop.check()  # a safe point: the session that booted the VM powers it off
             now = time.monotonic()
             if now - t0 > timeout:
                 raise TimeoutError(f"{self.spec.name}: no DHCP lease for {self.spec.mac} after {timeout:.0f}s")

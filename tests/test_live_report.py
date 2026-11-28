@@ -106,7 +106,7 @@ def test_the_finished_report_is_complete_and_keeps_each_iteration(run: Run):
     plan = planned(IDS[:3], repeat=50)
     app = schema3(plan, len(plan), selection=["hw.wiring"], repeat=50, failing=(("hw.wiring.sg2", 7),))
     live.board.record("firmware_after", "board check", True)
-    report = live.finish(auto_qa_report=app, problem=None)
+    report = live.finish(auto_qa_report=app, problem=None, stopped=False)
     assert report["complete"] is True and report["result"] == "fail"
     assert report["progress"]["phase"] == "finished"
     assert report["progress"]["done"] == report["progress"]["total"] == INSTALL_CHECKS + 150 + 1

@@ -11,6 +11,10 @@ from pathlib import Path
 
 from .config import PATHS, load_config, log
 
+# `qa run` and `qa poll` exit with this when a stop request (SIGTERM) stopped them, as a shell
+# reports a process that SIGTERM ended.
+EXIT_STOPPED = 128 + 15
+
 
 def add_request_options(p: argparse.ArgumentParser) -> None:
     """The options that make up a RunRequest, shared by `qa run` and `qa queue add`."""
@@ -48,24 +52,39 @@ def request_from_args(p: argparse.ArgumentParser, args: argparse.Namespace, orig
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    """Exits 0 if the run passed, 1 if it didn't, EXIT_STOPPED if it was stopped. Prints the
+    run's directory, unless it was stopped before it started (nothing is recorded then)."""
+    from . import stop
     from .runner import run_release
 
     request = request_from_args(args.parser, args, "cli")
-    run = run_release(load_config(), request)
-    print(run.dir)
-    return 0 if run.summary["result"] == "pass" else 1
+    stop.install()
+    try:
+        run = run_release(load_config(), request)
+    except stop.RunStopped:
+        log("stopped on request before the run started; nothing was recorded")
+        return EXIT_STOPPED
+    print(run.dir, flush=True)
+    result = run.summary["result"]
+    return 0 if result == "pass" else EXIT_STOPPED if result == "stopped" else 1
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
     """Test the release if it changed since the last tested one (launchd runs this)."""
+    from . import stop
     from .locks import flock
     from .release import fetch_release
     from .request import RunRequest, Source
     from .runner import close_abandoned_runs, run_release, write_json
 
     cfg = load_config()
-    with flock(PATHS.run_lock, "run"):
-        close_abandoned_runs()
+    stop.install()
+    try:
+        with flock(PATHS.run_lock, "run", on_wait=stop.check):
+            close_abandoned_runs()
+    except stop.RunStopped:
+        log("stopped on request while waiting for the run lock")
+        return EXIT_STOPPED
     release = fetch_release(cfg.release_repo, cfg.release_tag)
     state_file = PATHS.state / "last_tested.json"
     if state_file.exists() and json.loads(state_file.read_text())["fingerprint"] == release.fingerprint:
@@ -73,7 +92,15 @@ def cmd_poll(args: argparse.Namespace) -> int:
         return 0
     log(f"new release: {release.tag} @ {release.commit[:12]} (fingerprint {release.fingerprint})")
     # The run fetches the release again once it holds the run lock, so record what it tested.
-    run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
+    try:
+        run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
+    except stop.RunStopped:
+        log("stopped on request before the run started; the next poll tries again")
+        return EXIT_STOPPED
+    if run.summary["result"] == "stopped":
+        # not recorded as tested, so the next poll tests this release again
+        log(f"run {run.id} was stopped; the next poll tests {release.tag} again")
+        return EXIT_STOPPED
     PATHS.state.mkdir(parents=True, exist_ok=True)
     write_json(state_file, {"fingerprint": run.release.fingerprint, "commit": run.release.commit, "run_id": run.id,
                             "result": run.summary["result"]})

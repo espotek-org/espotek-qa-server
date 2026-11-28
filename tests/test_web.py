@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from results_tree import RUNNING, build
+from results_tree import RUNNING, STOPPED, build
 
 from espotek_qa.web.app import create_app
 
@@ -73,6 +73,16 @@ def test_the_run_page_and_runs_list_show_progress(client):
     assert "9 of 13 tests completed, running --auto-qa" in client.get(f"/runs/{RUNNING}").get_data(as_text=True)
     home = client.get("/").get_data(as_text=True)
     assert "Running now" in home and "9 of 13 tests completed, running --auto-qa" in home
+
+
+def test_a_stopped_target_says_how_far_it_got(client):
+    page = client.get(f"/runs/{STOPPED}/windows11").get_data(as_text=True)
+    assert '<span class="pill stopped">stopped</span>' in page and "http-equiv" not in page
+    assert "The target was stopped with 7 of 15 tests completed." in page
+    assert "Not run (8)" in page
+    page = client.get(f"/runs/{STOPPED}/macos").get_data(as_text=True)
+    assert "ended without a report: <b>not started: the run was stopped before this target</b>" in page
+    assert '<span class="pill stopped">stopped</span>' in client.get(f"/runs/{STOPPED}").get_data(as_text=True)
 
 
 def test_the_status_api_lists_whats_running(client):

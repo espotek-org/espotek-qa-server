@@ -10,7 +10,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
-from results_tree import RUNNING, build
+from results_tree import RUNNING, STOPPED, build
 
 from espotek_qa.guest import make_public
 from espotek_qa.web.app import create_app
@@ -57,6 +57,7 @@ def test_every_link_on_every_page_resolves(results: Path):
     assert "/files/r1/windows11/logs/vmware.log" in seen
     assert "/files/r1/linux-deb/logs/error.txt" in seen
     assert f"/runs/{RUNNING}/macos" in seen  # the pending target's page
+    assert f"/runs/{STOPPED}/windows11" in seen and f"/runs/{STOPPED}/macos" in seen
     assert f"/files/{RUNNING}/windows11/auto-qa/plots/hw.wiring.sg2.png" in seen
     assert not any(p.startswith("/files/r1/macos/logs/") and p.endswith(("serial.log", "vmware.log")) for p in seen)
 
