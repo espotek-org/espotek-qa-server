@@ -214,6 +214,20 @@ labrador repo. The server depends only on this:
   2026-11-27), `windows10` and `windows11`, each with its own golden VM
   (`vms/windows10`, `vms/windows11`) and ISO cache (`cache/<name>-iso`). They
   share the guest MAC and VNC port, since only one VM runs at a time.
+- **The 32-bit and Windows 7 grid cells** (2026-11-28; the owner asked for
+  x86 and x64 Windows 7, 10 and 11, and x86, x64 and arm Linux, with every
+  release artifact tested). `windows10-x86` boots like the x64 VMs (Fusion
+  picks 32-bit UEFI firmware for a 32-bit guest OS) but its disk is IDE:
+  32-bit Windows 10's stornvme.sys crashed on Fusion's NVMe controller.
+  `windows7` and `windows7-x86` (retail Home Premium SP1) use BIOS, IDE, e1000
+  and UHCI, for which Windows 7 has drivers, and get KB4490628 and KB4474419
+  (SHA-2 signing) before VMware Tools. Those three need VMware Tools 12.4.5
+  (the last with 32-bit Windows), kept in `cache/vmware-tools-12.4.5`. Every
+  guest script and run-time command works in Windows 7's PowerShell 2.0.
+  `linux-i386` is Debian 12, the newest mainstream distribution with an i386
+  installer, built from its netinst ISO with a preseed (see README). There is
+  no Windows 11 x86 (Microsoft never released one), and arm64 Linux, arm64
+  macOS and Android need hardware this Intel tester can't emulate fast enough.
 - **Windows runs unactivated** (owner's decision). Microsoft's software-
   download API refuses automated requests from this network ("Sentinel marked
   this request as rejected"), so each ISO is downloaded by hand in a browser
