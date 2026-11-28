@@ -82,9 +82,19 @@ the next batch of new tests; that must not happen again.
   1.2034 ms (451.26 samples at 375 kS/s), so a dropped, repeated or shifted
   frame shows up as a kink, a step, a wrong pulse width or a wrong cycle
   count.
-- Tests at other frequencies (sweeps, 2 kHz baselines, the 354.1 / 1234.5 Hz
-  soak, the 891 / 557 Hz screenshot tour) are allowed in addition. They never
-  replace the 831 Hz battery or count towards it.
+- Tests at other frequencies (the 2237 Hz battery that replaced the 2 kHz one
+  on 2026-11-28, the sweep, the 354.1 / 1234.5 Hz soak, the 891 / 557 Hz
+  screenshot tour) are allowed in addition. They never replace the 831 Hz
+  battery or count towards it.
+- What decides whether a frequency masks is the frequency the generator
+  really makes, not the one asked for: its timer and the scope's ADC share a
+  clock, and a request is rounded to whole timer ticks. 2 kHz is realised as
+  1994.68 Hz, exactly 188 samples a period, and even 997 Hz as 997.34 Hz,
+  exactly 376. A lost frame moves a waveform by the fractional part of
+  (realised frequency / 1000) periods: 0.83 at 831 Hz (realised 829.65 Hz),
+  0.24 at 2237 Hz, 0.995 at 2 kHz. Every waveform test records that shift
+  from the frequency librador reports and fails under 0.1 or over 0.9, so
+  pick a new test frequency by that figure.
 - Before reporting any change to the suite as done, check that the 831 Hz
   battery is still present and runs on every target, and say so in the
   report. A suite without it is unfinished, not "done with a caveat".
@@ -307,9 +317,13 @@ labrador repo. The server depends only on this:
   release artifact tested). `windows10-x86` boots like the x64 VMs (Fusion
   picks 32-bit UEFI firmware for a 32-bit guest OS) but its disk is IDE:
   32-bit Windows 10's stornvme.sys crashed on Fusion's NVMe controller.
-  `windows7` and `windows7-x86` (retail Home Premium SP1) use BIOS, IDE, e1000
-  and UHCI, for which Windows 7 has drivers, and get KB4490628 and KB4474419
-  (SHA-2 signing) before VMware Tools. Those three need VMware Tools 12.4.5
+  `windows7` and `windows7-x86` (retail Home Premium SP1) use BIOS, IDE and
+  e1000, for which Windows 7 has drivers, and get KB4490628 and KB4474419
+  (SHA-2 signing) before VMware Tools. Their USB controller is xHCI with
+  Intel's Windows 7 driver 5.0.4.43, which the build installs from HP's
+  SoftPaq sp95228 (2026-11-28): on UHCI the board's stream lost most of its
+  frames, and to a Windows 7 guest Fusion's xHCI is an Intel 8 Series
+  controller (`PCI\VEN_8086&DEV_8C31`), so Intel's driver takes it. Those three need VMware Tools 12.4.5
   (the last with 32-bit Windows), kept in `cache/vmware-tools-12.4.5`. Every
   guest script and run-time command works in Windows 7's PowerShell 2.0.
   sshd's default shell in every Windows image is cmd.exe, and the host starts

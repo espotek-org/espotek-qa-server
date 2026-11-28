@@ -6,6 +6,80 @@ done about it.
 
 ## The Labrador and the app
 
+### Every librador session leaked 146 MB, which ended the 32-bit runs (2026-11-28)
+The 32-bit Windows 10 target never finished `--auto-qa`: with the 831 Hz battery
+it ended in `terminate called after throwing an instance of 'std::bad_alloc'`
+after 115 of 118 tests (run 20261128-051028-dba7a80, exit 3), and before the
+battery in an access violation (0xC0000005) inside the firmware round trip
+(run 20261128-023947-961f30a). That looked like a weakness of the 32-bit
+firmware flash. It was the process running out of address space, and the
+round trip only got the blame because it runs last.
+
+- A librador session allocates three `o1buffer`s (CH1, CH2 and the 750 kS/s
+  one), each three `int` arrays and a `bool` array of 3.75 million entries,
+  about 49 MB. `~usbCallHandler()` never deleted them, and `~o1buffer()` left
+  `buffer_daq` behind, so every `librador_init()` to `librador_exit()` leaked
+  146 MB.
+- Measured without a board on the dev Mac, with a harness that opens and
+  closes ten sessions: the heap in use went from 0.1 MB to 1,470 MB, 146.5 MB
+  a session. With the fix it settles at 2.8 MB after the first.
+- `--auto-qa` opens about 17 sessions (one per transport test and per firmware
+  step). A 64-bit process gets away with it, since the pages are never touched
+  again; a 32-bit Windows process has 2 GB and is gone after 13. The app opens
+  one session per launch, so users only leaked at exit.
+- With the fix (bot PR #491, branch `librador-free-session-buffers`; QA branch
+  `qa/suite-next`) windows10-x86 passed 133 of 133, its first clean run, the
+  firmware round trip included (run 20261128-091646-1976bff).
+- linux-deb-i386 still aborts at the start of the round trip in two runs of
+  three (libusb's `usbi_mutex_destroy: Assertion pthread_mutex_destroy(mutex)
+  == 0`, exit 134, straight after the request that sends the board to its
+  bootloader). That one is not memory: it happened again with the fix in.
+
+### A test frequency is the one the generator makes, not the one asked for (2026-11-28)
+The owner asked for the 2 kHz battery to move to 2237 Hz, so that it, like the
+831 Hz one, can't hide a lost USB frame. Working out why 2 kHz hides one showed
+that the nominal frequency is the wrong thing to look at.
+
+- The generator's DAC timer and the scope's ADC share the 48 MHz clock, and
+  librador rounds a request to whole timer ticks (min(512, 512000 / f) samples
+  a period, each a whole number of ticks). A lost 1 ms frame moves everything
+  after it by one frame, which is the fractional part of (realised frequency /
+  1000) periods; near 0 or 1 the waveform lands back on itself.
+
+  | Asked for | Realised | Samples a period | Shift from a lost frame |
+  |---|---|---|---|
+  | 2000 Hz | 1994.68 Hz | 188 exactly | 0.995 |
+  | 1000 Hz | 997.34 Hz | 376 exactly | 0.997 |
+  | 997 Hz | 997.34 Hz | 376 exactly | 0.997 |
+  | 5000 Hz | 5006.26 Hz | 74.91 | 0.006 |
+  | 10 kHz, 20 kHz, 50 kHz | 10012.5, 20000, 50000 Hz | 37.45, 18.75, 7.5 | 0.013, 0.000, 0.000 |
+  | 831 Hz | 829.65 Hz | 452 exactly | 0.830 |
+  | 2237 Hz | 2239.64 Hz | 167.44 | 0.240 |
+
+- So 997 Hz, which looks as odd as 831, hides a lost frame exactly as well as
+  1 kHz does, and every round point of the frequency sweep (100 Hz, 1, 2, 5,
+  10, 20 and 50 kHz) and the 750 kS/s mode's 10 kHz were masked. They are now
+  113, 1250, 1789, 5477, 10477, 19433 and 49487 Hz (shifts 0.11 to 0.79),
+  chosen by their realised periods.
+- The suite now guards this itself: every waveform test records the shift from
+  the frequency librador reports and fails under 0.1 or over 0.9. The first run
+  (20261128-091646-1976bff, macOS) recorded 88 of them, the battery's at 0.240
+  and 0.830 as predicted. The sweep's 10 and 50 Hz points are recorded without
+  a limit, because below 100 Hz the shift is under a tenth of a period whatever
+  the frequency.
+
+### CH2's noise floor reading sat a few millivolts under its limit for 115 runs (2026-11-28)
+`hw.noise.ch2` failed for the first time in run 20261128-091646-1976bff
+(linux-deb): 36.9 mV RMS against a 30 mV limit. Over the 115 runs since 25
+November its whole-window RMS was 19.8 to 36.9 mV (median 25.0, 90th
+percentile 26.9), while CH1's was 12.6 to 18.1 mV over 36 runs. The limit was
+derived from "11.8 to 15.2 mV", measured before the tester sat next to the
+router: CH2 picks up about 7 ms of a burst every 102.4 ms (the Wi-Fi beacon
+finding below), and a 0.1 s window always holds one. The test now takes 0.5 s
+and judges the median AC RMS of its 5 ms slices against the same 30 mV, which
+a burst a tenth of the time can't move; the whole window's RMS and the
+noisiest slice are recorded beside it.
+
 ### Over iso6 the signal generators run slow when both update at 1 MSa/s (2026-11-25)
 In both VMs every iso6 capture of the signal generators read slightly low:
 CH2's 2 kHz sine at about 1,995 Hz and its 4 kHz one at about 3,990 Hz, with a
@@ -234,6 +308,53 @@ server waits 120 s for `progress.log` and records "this build doesn't support
 
 ## VMs under VMware Fusion 26H1 (2026-11-25)
 
+- **A soak in a VM is judged in windows it is allowed to have interrupted
+  (2026-11-28).** Everything below about the Windows soaks comes to this: about
+  once in three or four minutes of streaming, Fusion leaves the passed-through
+  board unserviced for 0.1 to 0.9 s, and an isochronous stream loses those
+  frames whatever the app does. With three 60 s soaks on each of eight VM
+  targets, a full run needed 24 minutes of streaming without one such pause,
+  and rarely got it (run 20261128-051028-dba7a80: windows10's iso6 soak lost
+  739 frames in one burst at 13 s, linux-deb's iso6 soak had one 0.39 s pause
+  with nothing lost). The app now reports whether it runs in a virtual machine
+  (`platform.virtual_machine`, from CPUID's hypervisor bit; "VMwareVMware"
+  here), and a soak judges the running stream in 60 s windows. On real
+  hardware (the macOS target) the first window that isn't clean fails it, as
+  before. In a VM up to seven windows may be interrupted before the clean
+  one, each recorded in the result; a window that lost over 5% of its frames
+  is a broken link and fails at once; and a stream that keeps losing frames
+  never has a clean window. Captures that had lost frames are also retaken
+  with waits of 0.2, 0.4 and 0.8 s instead of three times at once, since three
+  50 ms captures fit inside one pause. First run with it
+  (20261128-091646-1976bff): linux-deb's three soaks each passed in their
+  first window (longest pauses 24, 36 and 101 ms).
+- **Windows 7 loses most of its stream on Fusion's UHCI controller, and
+  Fusion's xHCI looks like an Intel controller to it (2026-11-28).** The first
+  windows7 run (20261128-080048-dba7a80) installed and ran everything but
+  failed 19 tests on lost frames: captures with 63 of 67 and 296 of 306 frames
+  lost or corrupt, a 2 s stall, and an iso6 soak with 9,100 bad and 646
+  dropped frames in a minute. windows7-x86 started the same way before its
+  run was stopped. Windows 10 on UHCI was also worse than on xHCI (below), and
+  the Linux guest on UHCI loses nothing, so it is Windows' UHCI driver against
+  Fusion's emulation. Booted with the VM's one controller set to xHCI, the
+  Windows 7 guest lists `PCI\VEN_8086&DEV_8C31&SUBSYS_077A15AD&REV_00` with no
+  driver: for a Windows 7 guest Fusion presents its USB 3 controller as an
+  Intel 8 Series one, which Intel's own Windows 7 driver 5.0.4.43 covers in
+  both architectures (`iusb3xhc.inf` lists that id; VMware's KB 344598 says to
+  install Intel's driver). Intel no longer distributes it; HP's SoftPaq
+  sp95228 carries it (its MD5 matches the one HP publishes), a program with a
+  cabinet inside, which the build cuts out and unpacks with macOS's bsdtar so
+  that nothing from it runs on the host. Both existing golden images had it
+  added in place (boot the golden VM on xHCI without the board, `pnputil -i
+  -a` for `iusb3xhc.inf` then `iusb3hub.inf`, reboot, check, re-snapshot;
+  `~/qa-bot/win7_add_xhci.py`): after the reboot the controller runs on
+  `iusb3xhc` and its root hub (`IUSB3\ROOT_HUB30`) on `iusb3hub` in both. The
+  first try on windows7-x86 stopped at the reboot: both packages had
+  installed, but the guest kept answering ssh for ten minutes after
+  `Restart-Computer -Force`. The second try, unchanged, rebooted at once. The
+  build's reboot step now logs whatever Restart-Computer printed, which it
+  used to throw away. A new image built from scratch with the xHCI controller
+  present from the start has not been tried yet.
 - **iso6 in a Linux guest on Fusion's xHCI.** The guest's `xhci_hcd` lost
   track of the transfers ("Transfer event TRB DMA ptr not part of current TD",
   then "unknown event type 37", a full event ring) and the stream stopped for

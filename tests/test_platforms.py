@@ -18,9 +18,10 @@ def test_answer_file_is_for_the_guests_architecture(version, arch):
     assert ("Windows 7 HOMEPREMIUM" in xml) == (version.family == "win7")
 
 
-def test_windows_7_gets_hardware_it_has_drivers_for():
+def test_windows_7_gets_hardware_it_can_drive():
+    # BIOS, IDE and e1000 have drivers in Windows 7 itself; xHCI gets Intel's from the build
     spec = WindowsPlatform(WINDOWS_7_X86)._spec(cds=[], usb=True)
-    assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("bios", "ide", "e1000", "uhci")
+    assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("bios", "ide", "e1000", "xhci")
     spec = WindowsPlatform(WINDOWS_10)._spec(cds=[], usb=True)
     assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("efi", "nvme", "e1000e", "xhci")
     # 32-bit Windows 10's NVMe driver crashes on Fusion's controller
@@ -74,3 +75,18 @@ def test_windows_commands_reach_powershell_through_any_default_shell():
     # nothing for cmd.exe to interpret
     assert not set(argv[-1]) & set('"&|<>^%')
     assert Guest("l", "10.0.0.2").ssh_argv("echo ok")[-1] == "echo ok"
+
+
+def test_embedded_cabinet_is_the_header_whose_size_fits():
+    from espotek_qa.platforms.windows import embedded_cabinet
+
+    cabinet = b"MSCF\0\0\0\0" + (20).to_bytes(4, "little") + b"12345678"
+    stray = b"MSCF\0\0\0\0" + (10_000).to_bytes(4, "little")  # the same bytes by chance, size past the end
+    assert embedded_cabinet(b"MZ..." + stray + b"...." + cabinet + b"tail", "x.exe") == cabinet
+    for data in (b"MZ no cabinet here", b"MZ" + cabinet + cabinet):
+        try:
+            embedded_cabinet(data, "x.exe")
+        except ValueError as e:
+            assert "expected one embedded cabinet" in str(e)
+        else:
+            raise AssertionError("expected a ValueError")
