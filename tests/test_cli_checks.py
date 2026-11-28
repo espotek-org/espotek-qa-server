@@ -144,3 +144,22 @@ def test_command_lines_quote_for_each_shell():
         "/usr/bin/labrador-cli measure --sg1 sine:831:2:0.5")
     assert read_file_command(Ps(), r"C:\Users\qa\qa-run\cli-capture.csv.json").startswith("[IO.File]::ReadAllText('C:")
     assert read_file_command(Sh(), "/home/qa/qa-run/x y.csv") == "cat '/home/qa/qa-run/x y.csv'"
+
+
+def test_a_cli_that_hangs_is_killed_and_fails_its_check(tmp_path):
+    class Hanging(FakeGuest):
+        def run(self, command, *, timeout, check=True, log_to=None):
+            if "measure" in command:
+                self.commands.append(command)
+                raise subprocess.TimeoutExpired(command, timeout)
+            if "pkill" in command:
+                self.commands.append(command)
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return super().run(command, timeout=timeout, check=check, log_to=log_to)
+
+    guest = Hanging(INFO, [], [capture_files()])
+    items = run(guest, tmp=tmp_path)
+    assert items["install.cli_measure_831hz"]["status"] == "fail"
+    assert "did not finish within 60 s and was killed" in items["install.cli_measure_831hz"]["message"]
+    assert any("pkill -KILL -x labrador-cli" in c for c in guest.commands)
+    assert items["install.cli_capture_831hz"]["status"] == "pass"  # the checks after it still run

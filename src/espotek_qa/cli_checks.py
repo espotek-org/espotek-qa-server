@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,13 @@ def command_line(platform: Platform, argv: list[str]) -> str:
         quoted = " ".join("'" + a.replace("'", "''") + "'" for a in argv)
         return f"& {quoted}; exit $LASTEXITCODE"
     return shlex.join(argv)
+
+
+def kill_cli_command(platform: Platform) -> str:
+    """A guest command that ends any labrador-cli still running, so that it lets go of the board."""
+    if platform.powershell:
+        return "Get-Process labrador-cli -ErrorAction SilentlyContinue | Stop-Process -Force"
+    return "pkill -KILL -x labrador-cli; true"
 
 
 def read_file_command(platform: Platform, path: str) -> str:
@@ -83,10 +91,23 @@ class CliChecks:
             else:
                 self.checks.record(id, title, True, message, duration_s=time.monotonic() - t0)
 
+    def run_cli(self, args: list[str]) -> subprocess.CompletedProcess:
+        """Run the CLI in the guest. One that doesn't finish in time has hung (the first
+        Windows 7 run's `measure` did, on a stream that had stopped, and took the whole target
+        with it): it is killed, so that the app's own QA still gets the board, and the check
+        fails."""
+        try:
+            return self.guest.run(command_line(self.platform, [self.cli, *args]),
+                                  timeout=self.platform.command_timeout_s, check=False, log_to=self.log_to)
+        except subprocess.TimeoutExpired:
+            self.guest.run(kill_cli_command(self.platform), timeout=self.platform.command_timeout_s, check=False,
+                           log_to=self.log_to)
+            raise CheckFailed(f"`labrador-cli {' '.join(args)}` did not finish within "
+                              f"{self.platform.command_timeout_s:.0f} s and was killed") from None
+
     def cli_json(self, args: list[str]) -> dict:
         """Run the CLI and parse the JSON document it prints."""
-        r = self.guest.run(command_line(self.platform, [self.cli, *args]), timeout=self.platform.command_timeout_s,
-                           check=False, log_to=self.log_to)
+        r = self.run_cli(args)
         if r.returncode != 0:
             raise CheckFailed(f"`labrador-cli {' '.join(args)}` exited {r.returncode}: {(r.stderr or r.stdout).strip()[-300:]}")
         try:
@@ -139,8 +160,7 @@ class CliChecks:
                 "--post", str(POST_S), "--timeout", "10", "--out", csv]
         retaken = 0
         while True:
-            r = self.guest.run(command_line(self.platform, [self.cli, *args]), timeout=self.platform.command_timeout_s,
-                               check=False, log_to=self.log_to)
+            r = self.run_cli(args)
             if r.returncode != 0:
                 raise CheckFailed(f"`labrador-cli {' '.join(args)}` exited {r.returncode}: "
                                   f"{(r.stderr or r.stdout).strip()[-300:]}")
