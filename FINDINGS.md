@@ -949,3 +949,14 @@ KB4490628.
 - That build was also the first with the guest scripts rewritten for
   PowerShell 2.0 (schtasks task definitions, WMI, netsh, .NET's JSON
   serializer); both desktop-session tasks ran their check job.
+
+## 32-bit x86 Linux guest: Debian 12 i386 (2026-11-28)
+
+- Fusion gave the `debian12` guest 32-bit UEFI firmware too, and Debian's i386
+  netinst boots from it (EFI/boot/bootia32.efi), reading /boot/grub/grub.cfg,
+  so replacing that file and adding preseed.cfg with xorriso (`-boot_image any
+  replay` keeps both boot images) gives a menu-less, unattended install.
+- The preseeded install took 8 minutes (network mirror, NVMe disk, vmxnet3),
+  cloud-init's provisioning with the shared user-data 2 more, and the guest
+  renders with "SVGA3D" at OpenGL 4.3 core (Mesa 22.3.6): the golden image was
+  ready 11 minutes after starting.
