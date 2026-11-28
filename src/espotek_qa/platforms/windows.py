@@ -547,7 +547,9 @@ class WindowsPlatform:
         while quiet < 6:
             if not vm.running():
                 raise RuntimeError(f"{self.name}: VM exited while settling")
-            out = g.run(f"(Get-Counter {counters} -SampleInterval 10 -MaxSamples 3).CounterSamples | "
+            # Each sample set's CounterSamples through ForEach-Object: PowerShell 2.0 (Windows 7)
+            # has no member enumeration, so .CounterSamples on the array of sets is empty there.
+            out = g.run(f"Get-Counter {counters} -SampleInterval 10 -MaxSamples 3 | ForEach-Object {{ $_.CounterSamples }} | "
                         "Group-Object Path | ForEach-Object { '{0}={1}' -f ($_.Name -replace '^.*\\\\', ''), "
                         "($_.Group | Measure-Object CookedValue -Average).Average }", timeout=SLOW).stdout
             values = dict(line.split("=", 1) for line in out.replace("\r", "").splitlines() if line.strip())
