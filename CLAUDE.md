@@ -501,6 +501,23 @@ labrador repo. The server depends only on this:
   that day ran the VM at nice 5 (zsh's `BG_NICE` renices `cmd &`, even under
   `zsh -c`), so start experiments from bash; nice turned out not to matter.
 
+- 2026-11-29: the suite grew (2237 Hz battery, levels, selection, repeat,
+  the restart tests, the CLI checks) and its first full runs failed in ways
+  that turned out to be mostly the tester's own doing: Spotlight indexing the
+  results each pull rewrote, and the VM of every scheduled or queued run held
+  at a reduced priority by launchd (FINDINGS.md; both fixed in this repo).
+  With the tester repaired the runs found four faults in the app (bot PRs
+  #491 the 146 MB a librador session leaked, #492 the libusb abort when the
+  board leaves on Ubuntu 22.04 and Debian 12, #493 the firmware update
+  starting before udev lets it open the bootloader, #494 a single-sample
+  spike counted as a cycle) and two in the suite's limits (a shape limit
+  with no room for the allowed noise; the wiring check blaming the wires for
+  a corrupt stream). With all of that on `qa/suite-next` (1460586) the eight
+  targets other than Windows 7 passed a full standard run with no capture
+  retaken (20261128-205337-1460586). Still open: Windows 7 does not pass in
+  the tester's VMs, and one capture came up with CH2 flat at the start of a
+  bulk session, seen once and not explained.
+
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,
 path safety, the queue, cancel and stop controls, and a crawl of every link
