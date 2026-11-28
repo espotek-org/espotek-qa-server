@@ -76,7 +76,7 @@ where 41 fit in 50 ms. No frame was lost and the triangle fitted to 1.6 %.
 - It is the board's noise against how the frequency is counted, and it would
   have failed about one start in 300, which is one full run in two. The gain
   tests already avoid the detector for their small signals for this reason.
-- Fix (bot branch `measure-crossings-ignore-single-sample-spikes`): a signal
+- Fix (bot PR #494, branch `measure-crossings-ignore-single-sample-spikes`): a signal
   whose last period was at least 10 samples long must be below the re-arm
   level in two samples running. On the captures of the newest 12 runs the two
   detectors differ on 34 of 2,220 traces of a driven input: the failing one
