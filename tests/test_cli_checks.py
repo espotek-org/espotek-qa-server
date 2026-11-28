@@ -142,7 +142,9 @@ def test_command_lines_quote_for_each_shell():
         r"& 'C:\Program Files\EspoTek Labrador\labrador-cli.exe' 'info' '--json'; exit $LASTEXITCODE")
     assert command_line(Sh(), ["/usr/bin/labrador-cli", "measure", "--sg1", "sine:831:2:0.5"]) == (
         "/usr/bin/labrador-cli measure --sg1 sine:831:2:0.5")
-    assert read_file_command(Ps(), r"C:\Users\qa\qa-run\cli-capture.csv.json").startswith("[IO.File]::ReadAllText('C:")
+    # through [Console]::Out: PowerShell 2.0 wraps what the pipeline prints at 79 characters
+    assert read_file_command(Ps(), r"C:\Users\qa\qa-run\cli-capture.csv.json") == (
+        r"[Console]::Out.Write([IO.File]::ReadAllText('C:\Users\qa\qa-run\cli-capture.csv.json'))")
     assert read_file_command(Sh(), "/home/qa/qa-run/x y.csv") == "cat '/home/qa/qa-run/x y.csv'"
 
 

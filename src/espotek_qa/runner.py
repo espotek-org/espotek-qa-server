@@ -401,7 +401,11 @@ def parse_listing(text: str) -> dict[str, str]:
     for line in text.replace("\r", "").splitlines():
         if not line.strip():
             continue
-        size, mtime, name = line.split(" ", 2)
+        fields = line.split(" ", 2)
+        if len(fields) != 3:
+            raise ValueError(f"the guest's listing of its output directory has the line {line!r}, which is not "
+                             "a size, a modification time and a path")
+        size, mtime, name = fields
         name = name.removeprefix("./")
         parts = name.split("/")
         if not name or name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in parts):
@@ -432,6 +436,11 @@ class OutputPull:
     def pull(self) -> None:
         listed = parse_listing(self.guest.run(self.platform.snapshot_out_cmd(),
                                               timeout=self.platform.command_timeout_s).stdout)
+        # A pull happens only once the app has written its progress log, so a listing without
+        # it is a listing that went wrong, and must not be taken for a directory emptied.
+        if "progress.log" not in listed:
+            raise RuntimeError(f"{self.guest.name}: the listing of the --auto-qa output directory has no "
+                               f"progress.log among its {len(listed)} files")
         # report.json last: it names the other files, so they are there when it is.
         changed = sorted((name for name, stamp in listed.items() if self.have.get(name) != stamp),
                          key=lambda name: (name == "report.json", name))

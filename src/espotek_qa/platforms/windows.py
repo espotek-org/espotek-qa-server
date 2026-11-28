@@ -319,13 +319,17 @@ class WindowsPlatform:
     def snapshot_out_cmd(self) -> str:
         # robocopy's exit codes below 8 all mean success (1: files copied, 2: extras removed...).
         # /MIR keeps each file's modification time, so the listing changes when the app's file does.
+        # The lines go through [Console]::Out: PowerShell 2.0 (Windows 7) wraps what the pipeline
+        # prints at 79 characters when its output is redirected, which cut long paths in two.
         pull = ps_quote(self.abs_path("out-pull"))
-        return (f"robocopy {ps_quote(self.abs_path('out'))} {pull} /MIR /XF *.tmp "
+        # Errors stop the script (exit 1): a listing that failed must not read as an empty directory.
+        return ("$ErrorActionPreference = 'Stop'; "
+                f"robocopy {ps_quote(self.abs_path('out'))} {pull} /MIR /XF *.tmp "
                 "/NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Null; if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }; "
                 f"$root = (Get-Item {pull}).FullName; "
                 "Get-ChildItem -Recurse $root | Where-Object { -not $_.PSIsContainer } | ForEach-Object { "
-                "'{0} {1} {2}' -f $_.Length, $_.LastWriteTimeUtc.Ticks, "
-                "$_.FullName.Substring($root.Length + 1).Replace('\\', '/') }; exit 0")
+                "[Console]::Out.WriteLine(('{0} {1} {2}' -f $_.Length, $_.LastWriteTimeUtc.Ticks, "
+                "$_.FullName.Substring($root.Length + 1).Replace('\\', '/'))) }; exit 0")
 
     def _spec(self, *, cds: list[Path], usb: bool) -> VmSpec:
         # The NIC, disk and USB controller have drivers in Windows itself, so they work before
@@ -412,8 +416,9 @@ class WindowsPlatform:
     def last_line(self, guest: Guest, path: str) -> str:
         p = ps_quote(path)
         try:
-            return guest.run(f"if (Test-Path {p}) {{ Get-Content {p} | Select-Object -Last 1 }}",
-                             timeout=SLOW).stdout.strip()
+            # [Console]::Out, so that PowerShell 2.0 doesn't wrap a long line at 79 characters.
+            return guest.run(f"if (Test-Path {p}) {{ [Console]::Out.WriteLine([string](Get-Content {p} | "
+                             "Select-Object -Last 1)) }", timeout=SLOW).stdout.strip()
         except subprocess.TimeoutExpired:  # busy guest, as in job_exit_code_or_none
             return ""
 

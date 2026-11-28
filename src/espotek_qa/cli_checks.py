@@ -54,8 +54,10 @@ def kill_cli_command(platform: Platform) -> str:
 
 
 def read_file_command(platform: Platform, path: str) -> str:
-    if platform.powershell:  # PowerShell 2.0 (Windows 7) has no Get-Content -Raw
-        return "[IO.File]::ReadAllText('" + path.replace("'", "''") + "')"
+    # PowerShell 2.0 (Windows 7) has no Get-Content -Raw, and it wraps what the pipeline prints
+    # at 79 characters when its output is redirected, so the text goes through [Console]::Out.
+    if platform.powershell:
+        return "[Console]::Out.Write([IO.File]::ReadAllText('" + path.replace("'", "''") + "'))"
     return "cat " + shlex.quote(path)
 
 

@@ -19,6 +19,7 @@ class FakeGuest:
     """A guest whose output directory is a local one; records what each pull fetched."""
 
     def __init__(self, out: Path):
+        self.name = "qa-test"
         self.out = out
         self.fetched: list[list[str]] = []
 
@@ -72,6 +73,7 @@ def test_a_pull_fetches_only_what_is_new_or_changed_and_the_report_last(tmp_path
 def test_a_file_the_guest_no_longer_has_is_removed(tmp_path: Path):
     out, tdir = tmp_path / "out", tmp_path / "target"
     write(out / "report.json", "{}")
+    write(out / "progress.log", "1/3\n")
     write(out / "plots" / "old.png", "png")
     g = FakeGuest(out)
     pull = OutputPull(g, PLATFORM, tdir)
@@ -79,6 +81,19 @@ def test_a_file_the_guest_no_longer_has_is_removed(tmp_path: Path):
     (out / "plots" / "old.png").unlink()
     pull.pull()
     assert not (tdir / "auto-qa" / "plots" / "old.png").exists()
+    assert (tdir / "auto-qa" / "report.json").exists()
+
+
+def test_a_listing_without_the_progress_log_is_an_error_not_an_empty_directory(tmp_path: Path):
+    out, tdir = tmp_path / "out", tmp_path / "target"
+    write(out / "report.json", "{}")
+    write(out / "progress.log", "1/3\n")
+    g = FakeGuest(out)
+    pull = OutputPull(g, PLATFORM, tdir)
+    pull.pull()
+    g.run = lambda command, **kw: subprocess.CompletedProcess(command, 0, "", "")  # a listing that printed nothing
+    with pytest.raises(RuntimeError, match="no progress.log"):
+        pull.pull()
     assert (tdir / "auto-qa" / "report.json").exists()
 
 
@@ -103,6 +118,13 @@ def test_every_platforms_snapshot_command_lists_what_it_copied():
     assert "--exclude='*.tmp'" in linux and "find . -type f -printf '%s %T@ %P\\n'" in linux
     assert "--exclude='*.tmp'" in macos and "stat -f '%z %Fm %N'" in macos
     assert "/XF *.tmp" in windows and "LastWriteTimeUtc.Ticks" in windows and ".Replace('\\', '/')" in windows
+    # PowerShell 2.0 wraps pipeline output at 79 characters; the listing must not go through it
+    assert "[Console]::Out.WriteLine((" in windows and windows.startswith("$ErrorActionPreference = 'Stop'; ")
+
+
+def test_a_listing_line_cut_in_two_is_refused():
+    with pytest.raises(ValueError, match="not a size, a modification time and a path"):
+        parse_listing("30420 639314704930468750 screenshots/gui.mobile_480x720.no\nboard.png\n")
 
 
 def test_get_files_fetches_through_one_sftp_batch_and_renames_into_place(tmp_path: Path, monkeypatch):
