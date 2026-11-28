@@ -4,7 +4,7 @@
 # after it lets whatever Windows was already installing finish. `-Step work` then does the rest of
 # the post-install work: Defender's signatures and quick scan, .NET's queued compilations, and
 # Automatic Maintenance.
-param([Parameter(Mandatory)][ValidateSet('updates-off', 'work')][string]$Step)
+param([Parameter(Mandatory = $true)][ValidateSet('updates-off', 'work')][string]$Step)
 $ErrorActionPreference = 'Stop'
 
 if ($Step -eq 'updates-off') {
