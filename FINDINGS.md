@@ -978,6 +978,28 @@ What changed in the tester:
   off`) would also do it. It was not done: it changes the Mac beyond the QA's
   own files, and that is the owner's decision.
 
+**Runs started by the tester's own services ran their VM at a reduced
+priority.** Looking for why 32-bit Windows 10 was taking a minute for tests
+that take five seconds, the same tests turned out to take two to three times
+as long on every guest as in the last run started by hand: linux-deb 664 s
+against 315 s for the same 78 hardware tests, windows10 1,575 s against 507 s.
+
+- `ps` showed the VM (`vmware-vmx`) of a queued run at priority 20, with the
+  dispatcher and `qa run` at 20 as well. A process started from an ssh shell
+  has 31, and a VM started that way puts itself at 63.
+- A launchd daemon whose plist names no `ProcessType` runs at that reduced
+  priority, and everything it starts inherits the limit: `qa dispatch`, the
+  `qa run` it starts, `vmrun`, and the VM. So did `qa poll`, which means every
+  scheduled release test ran this way, while most runs started during
+  development were started by hand and did not.
+- A VM held at 20 gives way to any ordinary process on the Mac (Spotlight,
+  the results site, the News widget), which is the opposite of what a guest
+  streaming USB in real time needs.
+- `bootstrap.sh` now gives the poll and dispatch jobs `ProcessType
+  Interactive`. A queued run's VM is at 63 again, and the 25 hardware tests
+  of a quick linux-deb run took 92 s where the two quick runs before took 177
+  and 182 s (run 20261128-175146-a45fcc0).
+
 Other things the same log showed on the host, none of them changed:
 
 - `scripts/check_site.py` fetches every link of the live site, and for those

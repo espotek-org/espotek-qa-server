@@ -395,6 +395,11 @@ labrador repo. The server depends only on this:
 ### Services on the tester
 - One VM at a time: runs, image builds and `qa vm shell` all hold
   `state/vm.lock` (8 GB of RAM, 4 GB per guest).
+- The two jobs that start runs, poll and dispatch, are `ProcessType
+  Interactive` in their plists: a launchd daemon without it runs at a reduced
+  scheduling priority together with everything it starts, and until
+  2026-11-29 that included the VM of every scheduled or queued run (priority
+  20 where a VM started from a shell has 63; FINDINGS.md).
 - `com.espotek.qa.poll` (launchd, admin account, every 15 min): `qa poll`
 - `com.espotek.qa.dispatch` (launchd, admin account): `qa dispatch`, started
   whenever the spool has a file in it (`QueueDirectories`), at boot so a queue
