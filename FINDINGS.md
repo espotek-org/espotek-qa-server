@@ -366,33 +366,61 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   50 ms captures fit inside one pause. First run with it
   (20261128-091646-1976bff): linux-deb's three soaks each passed in their
   first window (longest pauses 24, 36 and 101 ms).
-- **Windows 7 loses most of its stream on Fusion's UHCI controller, and
-  Fusion's xHCI looks like an Intel controller to it (2026-11-28).** The first
-  windows7 run (20261128-080048-dba7a80) installed and ran everything but
-  failed 19 tests on lost frames: captures with 63 of 67 and 296 of 306 frames
-  lost or corrupt, a 2 s stall, and an iso6 soak with 9,100 bad and 646
-  dropped frames in a minute. windows7-x86 started the same way before its
-  run was stopped. Windows 10 on UHCI was also worse than on xHCI (below), and
-  the Linux guest on UHCI loses nothing, so it is Windows' UHCI driver against
-  Fusion's emulation. Booted with the VM's one controller set to xHCI, the
-  Windows 7 guest lists `PCI\VEN_8086&DEV_8C31&SUBSYS_077A15AD&REV_00` with no
-  driver: for a Windows 7 guest Fusion presents its USB 3 controller as an
-  Intel 8 Series one, which Intel's own Windows 7 driver 5.0.4.43 covers in
-  both architectures (`iusb3xhc.inf` lists that id; VMware's KB 344598 says to
-  install Intel's driver). Intel no longer distributes it; HP's SoftPaq
-  sp95228 carries it (its MD5 matches the one HP publishes), a program with a
-  cabinet inside, which the build cuts out and unpacks with macOS's bsdtar so
-  that nothing from it runs on the host. Both existing golden images had it
-  added in place (boot the golden VM on xHCI without the board, `pnputil -i
-  -a` for `iusb3xhc.inf` then `iusb3hub.inf`, reboot, check, re-snapshot;
-  `~/qa-bot/win7_add_xhci.py`): after the reboot the controller runs on
-  `iusb3xhc` and its root hub (`IUSB3\ROOT_HUB30`) on `iusb3hub` in both. The
-  first try on windows7-x86 stopped at the reboot: both packages had
-  installed, but the guest kept answering ssh for ten minutes after
-  `Restart-Computer -Force`. The second try, unchanged, rebooted at once. The
-  build's reboot step now logs whatever Restart-Computer printed, which it
-  used to throw away. A new image built from scratch with the xHCI controller
-  present from the start has not been tried yet.
+- **Windows 7: neither of Fusion's USB controllers carries all three
+  transports (2026-11-28 and 29).** The Windows 7 targets install and run
+  everything, but they do not pass, and what stops them is the guest's USB
+  controller and its driver, on both controllers Fusion offers. What was
+  measured in the windows7 VM, through the installed `labrador-cli
+  stream-test` with an 831 Hz sine (`~/qa-bot/win_transport_probe.py`,
+  `~/qa-bot/soak_suspects.py`) and through the app's transport tests
+  (`~/qa-bot/ctl_run.py <uhci|xhci> ...`, which overrides the controller for
+  one process):
+  - On UHCI, with Windows 7's own driver. Through the CLI, iso1 lost nothing
+    in every stream tried (three of 20 s, one of 30 s with the app's window
+    open). iso6 lost nothing in four streams of five (20 and 30 s), and in the
+    fifth lost 7,697 of 30,000 frames from 20 s on; with the app's window
+    open it lost 735 and 23,213 of 30,000. Bulk lost 0 to 54 frames in 20,000
+    whether or not anything else ran. In the app (run
+    20261128-141800-08ce63a, the host quiet), every measure test passed and
+    the iso1 soak passed at its fourth window, the bulk soak lost 78 to 239
+    frames in each of eight windows, and iso6 failed two of eight restarts
+    and lost 20,397 frames of 60,000 in its soak. In that state librador's
+    log shows all six data endpoints returning empty packets while the
+    checksum endpoint keeps arriving, more transfers failing every second,
+    and 34 restarts of all the transfers that change nothing.
+  - On xHCI. Windows 7 has no driver for it; to a Windows 7 guest Fusion's
+    USB 3 controller is an Intel 8 Series one
+    (`PCI\VEN_8086&DEV_8C31&SUBSYS_077A15AD`), which Intel's Windows 7
+    driver 5.0.4.43 takes (VMware's KB 344598; Intel no longer distributes
+    it, HP's SoftPaq sp95228 carries it). With it, bulk lost nothing (10,005
+    of 10,005 frames, three times), and both isochronous transports lost
+    about four frames in five even through the CLI alone (iso1 195 good of
+    about 10,000, iso6 245), whole transfers coming back empty. The app's
+    default transport on Windows is iso6, so nearly every hardware test
+    failed there.
+  - Windows 10 on the same xHCI, with Microsoft's driver, passes every
+    transport, and the Linux guest on the same UHCI does too. So it is not
+    the app's transports as such, and not the controller emulation alone,
+    but each controller with the driver Windows 7 has for it.
+  - Which of this a real Windows 7 PC shares can't be told from a VM. The
+    one part that may be the app's is iso6's recovery on UHCI: after a stall
+    longer than the half second of transfers it keeps queued, restarting the
+    transfers doesn't bring the data endpoints back, where on Windows 10 and
+    Linux it does. That would need a Windows 7 PC, or days in this VM, to
+    pin down, and wasn't pursued.
+  The VMs are back on UHCI, where the default transport mostly works and a
+  run says something about the rest of the release (installer, drivers,
+  firmware round trip, the 831 Hz battery, the screenshots); the code that
+  installed Intel's driver during the build is gone (commit ed12604 has it).
+  Both golden images still carry that driver from the in-place update of
+  28 Nov (`~/qa-bot/win7_add_xhci.py`); with no xHCI controller in the VM it
+  is not loaded. The Windows 7 platforms stay out of the tester's `[run]
+  platforms` until the owner decides what Windows 7 should be held to.
+  The first try of that in-place update on windows7-x86 stopped at the
+  reboot: both packages had installed, but the guest kept answering ssh for
+  ten minutes after `Restart-Computer -Force`. The second try, unchanged,
+  rebooted at once; the build's reboot step now logs whatever
+  Restart-Computer printed, which it used to throw away.
 - **iso6 in a Linux guest on Fusion's xHCI.** The guest's `xhci_hcd` lost
   track of the transfers ("Transfer event TRB DMA ptr not part of current TD",
   then "unknown event type 37", a full event ring) and the stream stopped for

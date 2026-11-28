@@ -85,13 +85,12 @@ Windows 7 is built differently, because it lacks drivers the other VMs rely
 on: BIOS instead of UEFI, an IDE disk and an e1000 NIC, and before VMware Tools
 the build installs the servicing stack and SHA-2 code signing updates
 (KB4490628 and KB4474419, from the Microsoft Update Catalog), without which
-Windows 7 can't check SHA-256 signatures. Its USB controller is xHCI like the
-other Windows VMs', which Windows 7 has no driver for either: on Fusion's UHCI
-controller the board's stream lost most of its frames, so the build installs
-Intel's Windows 7 xHCI driver 5.0.4.43 (Fusion presents its USB 3 controller
-to a Windows 7 guest as an Intel 8 Series one). Intel no longer distributes
-that driver; the build downloads HP's SoftPaq sp95228 of it, checks its hash
-and unpacks the driver files on the host without running anything from it. The guest scripts are
+Windows 7 can't check SHA-256 signatures. Its USB controller is UHCI, which
+Windows 7 has its own driver for. Neither of Fusion's controllers carries all
+three of the board's USB transports for a Windows 7 guest (on xHCI with
+Intel's Windows 7 driver only bulk works, on UHCI iso6 breaks down and bulk
+loses a few frames a minute; FINDINGS.md), so the Windows 7 targets don't pass
+their stream tests. The guest scripts are
 written for Windows 7's PowerShell 2.0, so all the Windows guests share them,
 and sshd's default shell is cmd.exe in every Windows guest (the host starts
 PowerShell for each command), since scp hangs with PowerShell 2.0 in that role.

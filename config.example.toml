@@ -13,6 +13,9 @@ usb_ids = ["03eb:ba94", "03eb:2fe4", "03eb:a000"]
 [run]
 # Every platform runs in a VMware Fusion VM except macos, which runs natively in the qamac
 # account. Each VM platform needs its golden image (`qa vm build <platform>`; see README).
+# windows7 and windows7-x86 do not pass their USB stream tests in a VM (FINDINGS.md, "Windows 7:
+# neither of Fusion's USB controllers carries all three transports"), so every release would be
+# recorded as failing with them listed; whether to list them is the owner's decision.
 platforms = ["linux", "linux-i386", "windows7", "windows7-x86", "windows10", "windows10-x86", "windows11", "macos"]
 
 [vm]

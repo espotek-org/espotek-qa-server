@@ -328,11 +328,15 @@ labrador repo. The server depends only on this:
   32-bit Windows 10's stornvme.sys crashed on Fusion's NVMe controller.
   `windows7` and `windows7-x86` (retail Home Premium SP1) use BIOS, IDE and
   e1000, for which Windows 7 has drivers, and get KB4490628 and KB4474419
-  (SHA-2 signing) before VMware Tools. Their USB controller is xHCI with
-  Intel's Windows 7 driver 5.0.4.43, which the build installs from HP's
-  SoftPaq sp95228 (2026-11-28): on UHCI the board's stream lost most of its
-  frames, and to a Windows 7 guest Fusion's xHCI is an Intel 8 Series
-  controller (`PCI\VEN_8086&DEV_8C31`), so Intel's driver takes it. Those three need VMware Tools 12.4.5
+  (SHA-2 signing) before VMware Tools. Their USB controller is UHCI, with
+  Windows 7's own driver. **The Windows 7 targets do not pass** (2026-11-29):
+  on UHCI iso1 is clean but iso6, the app's default, breaks down under the
+  app and bulk loses a few frames a minute; on xHCI with Intel's Windows 7
+  driver (tried for a day, then removed) bulk is clean and both isochronous
+  transports lose four frames in five. It is each virtual controller with
+  the driver Windows 7 has for it (FINDINGS.md), so a Windows 7 stream
+  failure is not a release failure, and the two platforms stay out of
+  `[run] platforms` until the owner decides what to hold Windows 7 to. Those three need VMware Tools 12.4.5
   (the last with 32-bit Windows), kept in `cache/vmware-tools-12.4.5`. Every
   guest script and run-time command works in Windows 7's PowerShell 2.0.
   sshd's default shell in every Windows image is cmd.exe, and the host starts

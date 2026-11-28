@@ -76,16 +76,6 @@ WINDOWS7_UPDATES = {
             ("c/msdownload/update/software/updt/2016/02/windows6.1-kb3118401-x86_db0267a39805ae9e98f037a5f6ada5b34fa7bdb2.msu",
              "46af0fb4eb4452b03790887950add4590f0754657760940f6daefdf7eee1003f")],
 }
-# Windows 7 has no driver for an xHCI controller, and on Fusion's UHCI controller the board's
-# stream lost most of its frames (FINDINGS.md). To a Windows 7 guest, Fusion's USB 3 controller
-# presents itself as an Intel 8 Series one (PCI\VEN_8086&DEV_8C31), which Intel's own Windows 7
-# driver 5.0.4.43 takes (VMware's KB 344598). Intel no longer distributes that driver; this is
-# HP's SoftPaq of it (HP publishes its MD5, 056b354d0f85f0d05b30c8c165010f3c), a program with
-# a cabinet inside that holds Drivers/Win7/<x64|x86>/iusb3xhc.* and iusb3hub.*.
-INTEL_XHCI_URL = "https://ftp.hp.com/pub/softpaq/sp95001-95500/sp95228.exe"
-INTEL_XHCI_SHA256 = "83b68ff94a3290d1da52c068684eb797b2b253cbf62d26a2ce474adc9f575378"
-INTEL_XHCI_FILES = ("iusb3xhc.inf", "iusb3xhc.sys", "iusb3xhc.cat", "iusb3xhc.man",
-                    "iusb3hub.inf", "iusb3hub.sys", "iusb3hub.cat", "IUsb3Hub.man")
 VMWARE_GPU = "VMware SVGA 3D"
 # The machine field of each exe's PE header, as the guest prints it
 PE_MACHINE = {"x64": "8664", "x86": "14c"}
@@ -110,9 +100,8 @@ class WindowsVersion:
 
     Family "win7" is Windows 7 SP1, whose VM is built differently (FINDINGS.md, Windows 7):
     BIOS (32-bit Windows 7 has no UEFI support), an IDE disk (no inbox NVMe driver), e1000 and
-    xHCI with Intel's driver (no inbox e1000e or xHCI drivers; the build installs Intel's xHCI
-    one), its own answer file, and the SHA-2 updates before VMware Tools. Family "win10" is
-    Windows 10 and 11."""
+    UHCI (no inbox e1000e or xHCI drivers), its own answer file, and the SHA-2 updates before
+    VMware Tools. Family "win10" is Windows 10 and 11."""
     name: str
     label: str
     guest_os: str
@@ -136,36 +125,6 @@ WINDOWS_10 = WindowsVersion("windows10", "Windows 10", "windows9-64", WIN10_ISO_
 WINDOWS_10_X86 = WindowsVersion("windows10-x86", "Windows 10 (32-bit)", "windows9", WIN10_ISO_PAGE, "x86", "win10")
 WINDOWS_11 = WindowsVersion("windows11", "Windows 11", "windows11-64",
                             "https://www.microsoft.com/software-download/windows11", "x64", "win10")
-
-
-def embedded_cabinet(data: bytes, name: str) -> bytes:
-    """The one cabinet inside a program's bytes. A cabinet starts "MSCF", four zero bytes and
-    its own size; the same bytes can turn up elsewhere in a program by chance, with a size
-    that runs past the end of the file, so only a header whose cabinet fits counts."""
-    cabinets = []
-    at = data.find(b"MSCF\0\0\0\0")
-    while at != -1:
-        size = int.from_bytes(data[at + 8:at + 12], "little")
-        if 12 <= size <= len(data) - at:
-            cabinets.append(data[at:at + size])
-        at = data.find(b"MSCF\0\0\0\0", at + 4)
-    if len(cabinets) != 1:
-        raise ValueError(f"{name}: expected one embedded cabinet, found {len(cabinets)}")
-    return cabinets[0]
-
-
-def extract_intel_xhci_driver(softpaq: Path, arch: str, dest: Path) -> None:
-    """Unpack the Windows 7 xHCI driver for `arch` ("x64" or "x86") from HP's SoftPaq into
-    dest. The SoftPaq is a Windows program with one cabinet embedded in it; the cabinet is cut
-    out at its MSCF header (the one whose recorded size fits inside the file) and unpacked
-    with macOS's bsdtar, so nothing from it runs on the host."""
-    with tempfile.TemporaryDirectory() as tmp:
-        cab = Path(tmp) / "softpaq.cab"
-        cab.write_bytes(embedded_cabinet(softpaq.read_bytes(), softpaq.name))
-        subprocess.run(["/usr/bin/bsdtar", "-xf", str(cab), "-C", tmp], check=True, capture_output=True)
-        dest.mkdir(parents=True)
-        for name in INTEL_XHCI_FILES:
-            shutil.copyfile(Path(tmp) / "Drivers" / "Win7" / arch / name, dest / name)
 
 
 def iso_help(version: WindowsVersion) -> str:
@@ -274,16 +233,6 @@ def vmware_tools(version: WindowsVersion) -> dict:
     return {"iso": str(iso), "sha256": sha256_file(iso)}
 
 
-def xhci_devices(guest: Guest) -> str:
-    """Windows 7: the xHCI controller and its root hub, one per line, each with the driver
-    service it runs on, or its problem code where it has one."""
-    r = guest.run("Get-WmiObject Win32_PnPEntity | Where-Object { $_.DeviceID -like 'PCI\\VEN_8086&DEV_8C31*' "
-                  "-or $_.DeviceID -like 'IUSB3\\*' } | ForEach-Object { $_.DeviceID + ' ' + "
-                  "$(if ($_.ConfigManagerErrorCode -eq 0) { $_.Service } else { 'problem ' + $_.ConfigManagerErrorCode }) }",
-                  timeout=SLOW)
-    return r.stdout.strip()
-
-
 def display_adapters(guest: Guest) -> str:
     """The guest's display adapters and their driver versions, one per line."""
     r = guest.run("Get-WmiObject Win32_VideoController | ForEach-Object { $_.Name + ' ' + $_.DriverVersion }",
@@ -333,12 +282,15 @@ class WindowsPlatform:
 
     def _spec(self, *, cds: list[Path], usb: bool) -> VmSpec:
         # The NIC, disk and USB controller have drivers in Windows itself, so they work before
-        # VMware Tools (installed for its display driver) is. Windows 7 has none for e1000e or
-        # NVMe, and 32-bit Windows 7 can't boot from UEFI. It has none for xHCI either, but
-        # its board must not be on UHCI, so the build installs Intel's (_install_xhci_driver).
+        # VMware Tools (installed for its display driver) is. Windows 7 has none for e1000e,
+        # NVMe or xHCI, and 32-bit Windows 7 can't boot from UEFI. Its board is on UHCI, with
+        # Windows 7's own driver: on Fusion's xHCI with Intel's Windows 7 driver (tried on
+        # 2026-11-28) bulk streamed without loss but both isochronous transports lost about
+        # four frames in five, iso6 being the app's default. Neither controller carries all
+        # three transports for a Windows 7 guest (FINDINGS.md).
         if self.version.family == "win7":
             return VmSpec(name="qa-windows", guest_os=self.version.guest_os, nic="e1000", mac=MAC,
-                          vnc_port=VNC_PORT, usb_controller="xhci", cds=cds, usb_passthrough=usb,
+                          vnc_port=VNC_PORT, usb_controller="uhci", cds=cds, usb_passthrough=usb,
                           firmware="bios", disk_bus="ide")
         # 32-bit Windows 10's stornvme.sys crashes on Fusion's NVMe controller as Setup starts
         # (KMODE_EXCEPTION_NOT_HANDLED, then a reboot loop, 2026-11-28), so its disk is IDE.
@@ -489,8 +441,6 @@ class WindowsPlatform:
             if self.version.family == "win7":
                 self._install_sha2_updates(g, vm, workdir)
             self._install_vmware_tools(g, vm, workdir)
-            if self.version.family == "win7":
-                self._install_xhci_driver(g, vm, workdir)
             self._settle(g, vm, workdir)
             self._verify_desktop_jobs(g, vm, workdir)
             log(f"{self.name}: shutting down the golden image")
@@ -507,8 +457,6 @@ class WindowsPlatform:
         (d / "base.json").write_text(json.dumps({
             "platform": self.name, "iso": iso.name, "iso_sha256": iso_sha,
             "openssh_msi": OPENSSH_MSI[self.version.arch][0], "vmware_tools": tools,
-            # Windows 7 only: the xHCI driver the image carries
-            "xhci_driver": {"url": INTEL_XHCI_URL, "sha256": INTEL_XHCI_SHA256} if self.version.family == "win7" else None,
             "built_at": datetime.now(UTC).isoformat(timespec="seconds"),
         }, indent=2) + "\n")
         log(f"{self.name}: golden image ready in {d} (snapshot {GOLDEN!r})")
@@ -554,31 +502,6 @@ class WindowsPlatform:
         if VMWARE_GPU not in adapters:
             raise RuntimeError(f"{self.name}: no {VMWARE_GPU} adapter after installing VMware Tools: {adapters!r}")
         log(f"{self.name}: display adapter {adapters}")
-
-    def _install_xhci_driver(self, g: Guest, vm: Vm, workdir: Path) -> None:
-        """Windows 7: install Intel's xHCI driver on the VM's USB controller, then reboot and
-        check the controller and its root hub come up on it by themselves, as they must in
-        every session."""
-        log(f"{self.name}: installing Intel's xHCI driver")
-        softpaq = download(INTEL_XHCI_URL, PATHS.cache / "images" / "intel-xhci" / "sp95228.exe",
-                           sha256=INTEL_XHCI_SHA256)
-        with tempfile.TemporaryDirectory() as tmp:
-            driver = Path(tmp) / "xhci"
-            extract_intel_xhci_driver(softpaq, self.version.arch, driver)
-            g.put(driver, "/C:/qa/xhci")
-        g.put(GUEST_FILES / "install-xhci.ps1", "/C:/qa/install-xhci.ps1")
-        r = g.run(r"powershell -NoProfile -ExecutionPolicy Bypass -File C:\qa\install-xhci.ps1 -Dir C:\qa\xhci",
-                  timeout=1800, check=False, log_to=workdir / "xhci.log")
-        if r.returncode != 0 or "xhci: installed" not in r.stdout:
-            raise RuntimeError(f"{self.name}: the xHCI driver install failed (exit {r.returncode}); "
-                               f"see {workdir / 'xhci.log'}")
-        self._reboot(g, vm, "the xHCI driver")
-        bound = xhci_devices(g)
-        (workdir / "xhci-devices.txt").write_text(bound + "\n")
-        if "iusb3xhc" not in bound or "iusb3hub" not in bound:
-            raise RuntimeError(f"{self.name}: after a reboot the xHCI controller or its root hub isn't on "
-                               f"Intel's driver: {bound!r}")
-        log(f"{self.name}: xHCI controller and root hub on Intel's driver")
 
     def _reboot(self, g: Guest, vm: Vm, after: str) -> None:
         """Restart the guest and wait for sshd. It comes back at the same address (DHCP keys
