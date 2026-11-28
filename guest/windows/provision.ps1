@@ -11,7 +11,7 @@ Set-ItemProperty $wl -Name AutoAdminLogon -Value '1'
 Set-ItemProperty $wl -Name DefaultUserName -Value 'qa'
 Set-ItemProperty $wl -Name DefaultDomainName -Value '.'
 Set-ItemProperty $wl -Name DefaultPassword -Value $Password
-if (Get-ItemProperty $wl -Name AutoLogonCount -ErrorAction Ignore) { Remove-ItemProperty $wl -Name AutoLogonCount }
+if (Get-ItemProperty $wl -Name AutoLogonCount -ErrorAction SilentlyContinue) { Remove-ItemProperty $wl -Name AutoLogonCount }
 
 Write-Output 'updates: none in the background (runs must be reproducible; update the golden image deliberately)'
 $au = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
@@ -28,6 +28,7 @@ New-Item -Path $pers -Force | Out-Null
 Set-ItemProperty $pers -Name NoLockScreen -Type DWord -Value 1
 Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name ScreenSaveActive -Value '0'
 
+# No lock screen and no "finish setting up" screen are Windows 10 settings; Windows 7 has neither.
 Write-Output 'desktop: no "finish setting up your device" screen over the test windows'
 $eng = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'
 New-Item -Path $eng -Force | Out-Null
@@ -35,14 +36,37 @@ Set-ItemProperty $eng -Name ScoobeSystemSettingEnabled -Type DWord -Value 0
 
 # Defender stays on, as on users' machines.
 
+# schtasks.exe with a task definition, not Register-ScheduledTask: Windows 7 has no
+# ScheduledTasks module. Interactive token: the job runs in the logged-on desktop.
 Write-Output 'scheduled tasks that run jobs inside the logged-on desktop session'
-foreach ($t in @(@{Name = 'QA-User'; Level = 'Limited'; Job = 'C:\qa\job-user.json'},
-                 @{Name = 'QA-Elevated'; Level = 'Highest'; Job = 'C:\qa\job-elevated.json'})) {
-    $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-        -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File C:\qa\qa-job.ps1 -Job $($t.Job)"
-    $principal = New-ScheduledTaskPrincipal -UserId 'qa' -LogonType Interactive -RunLevel $t.Level
-    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Hours 6) -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskName $t.Name -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+foreach ($t in @(@{Name = 'QA-User'; Level = 'LeastPrivilege'; Job = 'C:\qa\job-user.json'},
+                 @{Name = 'QA-Elevated'; Level = 'HighestAvailable'; Job = 'C:\qa\job-elevated.json'})) {
+    $xml = @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Principals>
+    <Principal id="Author"><UserId>qa</UserId><LogonType>InteractiveToken</LogonType><RunLevel>$($t.Level)</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT6H</ExecutionTimeLimit>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+  </Settings>
+  <Triggers />
+  <Actions Context="Author">
+    <Exec>
+      <Command>powershell.exe</Command>
+      <Arguments>-NoProfile -ExecutionPolicy Bypass -WindowStyle Minimized -File C:\qa\qa-job.ps1 -Job $($t.Job)</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"@
+    $file = "C:\qa\task-$($t.Name).xml"
+    Set-Content -Path $file -Value $xml -Encoding Unicode
+    & schtasks.exe /create /f /tn $t.Name /xml $file | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "schtasks /create $($t.Name) exited $LASTEXITCODE" }
 }
 Write-Output 'provisioned'

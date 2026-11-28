@@ -54,22 +54,36 @@ cloud-init config (`guest/linux/user-data`).
 
 ### The Windows images
 
-Windows 10, 32-bit Windows 10 and Windows 11 are tested separately, each in a
-golden image of its own. Microsoft refuses automated ISO downloads, so get each
-ISO in a browser (English) from <https://www.microsoft.com/software-download/windows10ISO>
-and <https://www.microsoft.com/software-download/windows11>, and run:
+Windows 7, 32-bit Windows 7, Windows 10, 32-bit Windows 10 and Windows 11 are
+tested separately, each in a golden image of its own. Microsoft refuses
+automated ISO downloads, so get each ISO in a browser (English) from
+<https://www.microsoft.com/software-download/windows10ISO> and
+<https://www.microsoft.com/software-download/windows11>. Microsoft no longer
+offers Windows 7; the builds expect its retail Home Premium SP1 ISOs
+(`Win7_HomePrem_SP1_English_x64.iso` and `_x32.iso`). Then run:
 
 ```sh
+qa vm build windows7 --iso ~/Downloads/<the Windows 7 x64 .iso>
+qa vm build windows7-x86 --iso ~/Downloads/<the Windows 7 x32 .iso>
 qa vm build windows10 --iso ~/Downloads/<the Windows 10 x64 .iso>
 qa vm build windows10-x86 --iso ~/Downloads/<the Windows 10 x32 .iso>
 qa vm build windows11 --iso ~/Downloads/<the Windows 11 .iso>
 ```
 
-Fusion bundles VMware Tools only for 64-bit Windows, and VMware Tools 12.5
-dropped 32-bit Windows, so before building `windows10-x86` put 12.4.5's ISO,
+Fusion bundles VMware Tools only for 64-bit Windows 10 and later, and VMware
+Tools 12.5 dropped 32-bit Windows, so before building `windows10-x86` or either
+Windows 7 put 12.4.5's ISO,
 <https://packages.vmware.com/tools/releases/12.4.5/windows/VMware-tools-windows-12.4.5-23787635.iso>,
-in `/Users/Shared/espotek-qa/cache/vmware-tools-x86/`. The build checks the
-signature of its installer in the guest.
+in `/Users/Shared/espotek-qa/cache/vmware-tools-12.4.5/`. VMware signs a hash
+of each of its sectors (the `.sha` and `.sig` beside it), and the build checks
+the signature of its installer in the guest.
+
+Windows 7 is built differently, because it lacks drivers the other VMs rely
+on: BIOS instead of UEFI, an IDE disk, an e1000 NIC and a UHCI USB controller,
+and before VMware Tools the build installs the servicing stack and SHA-2 code
+signing updates (KB4490628 and KB4474419, from the Microsoft Update Catalog),
+without which Windows 7 can't check SHA-256 signatures. The guest scripts are
+written for Windows 7's PowerShell 2.0, so all the Windows guests share them.
 
 The build boots a patched clone of the ISO that skips "Press any key to boot
 from CD or DVD", installs unattended, then provisions OpenSSH, the
@@ -106,7 +120,8 @@ qa run                        # test the current unified-continuous release now
 qa run --targets linux-deb    # just some targets (qa run --help lists them)
 qa run --qa-release qa/<name> # test a branch's QA release (see below) instead of the published release
 qa poll                       # what launchd runs: test the release if it changed
-qa vm build linux --force     # rebuild a golden image (linux, linux-i386, windows10, windows10-x86, windows11)
+qa vm build linux --force     # rebuild a golden image (linux, linux-i386, windows7, windows7-x86,
+                              # windows10, windows10-x86, windows11)
 qa vm shell linux             # fresh throwaway session with the board attached, and a shell in it
 ```
 

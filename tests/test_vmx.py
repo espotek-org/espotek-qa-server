@@ -39,3 +39,15 @@ def test_only_the_chosen_usb_controller_is_present(tmp_path: Path):
                       vnc_port=5911, usb_controller=controller)
         k = keys(write_vmx(config(2), spec, tmp_path))
         assert (k["usb.present"], k["usb_xhci.present"], k["ehci.present"]) == (uhci, xhci, '"FALSE"')
+
+
+def test_a_bios_vm_on_ide_keeps_its_snapshot_child_disk(tmp_path: Path):
+    from dataclasses import replace
+
+    spec = replace(SPEC, firmware="bios", disk_bus="ide")
+    vmx = write_vmx(config(2), spec, tmp_path)
+    k = keys(vmx)
+    assert (k["firmware"], k["ide0:0.fileName"]) == ('"bios"', '"disk.vmdk"')
+    assert "nvme0.present" not in k
+    vmx.write_text(vmx.read_text().replace('"disk.vmdk"', '"disk-000001.vmdk"'))
+    assert keys(write_vmx(config(2), spec, tmp_path))["ide0:0.fileName"] == '"disk-000001.vmdk"'

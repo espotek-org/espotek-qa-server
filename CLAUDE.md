@@ -62,7 +62,8 @@ the next batch of new tests; that must not happen again.
    `lockf(1)` command, so shell users need a small flock wrapper, and on macOS
    flock and fcntl locks exclude each other), because only one consumer can own the board. Targets are
    `linux-deb`, `linux-appimage`, `linux-deb-i386`, `linux-appimage-i386`,
-   `windows10`, `windows10-x86`, `windows11` and `macos`. Each runs in a fresh
+   `windows7`, `windows7-x86`, `windows10`, `windows10-x86`, `windows11` and
+   `macos`. Each runs in a fresh
    *session* (`session.py`):
    - Linux and Windows: the platform's VMware Fusion VM, reverted to its
      snapshot `golden` before the session and again after it (Fusion's vmrun

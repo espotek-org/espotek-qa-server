@@ -21,8 +21,9 @@ icacls $keys /inheritance:r /grant '*S-1-5-32-544:F' /grant '*S-1-5-18:F' | Out-
 New-Item -Path HKLM:\SOFTWARE\OpenSSH -Force | Out-Null
 New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -PropertyType String -Force `
   -Value 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' | Out-Null
-New-NetFirewallRule -Name qa-sshd -DisplayName 'QA sshd' -Direction Inbound -Protocol TCP -LocalPort 22 `
-  -Action Allow -Profile Any | Out-Null
+# netsh, not New-NetFirewallRule: Windows 7 has no NetSecurity module.
+& netsh.exe advfirewall firewall add rule name=qa-sshd dir=in action=allow protocol=TCP localport=22 profile=any | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "netsh firewall rule exited $LASTEXITCODE" }
 Set-Service sshd -StartupType Automatic
 Restart-Service sshd
 Stop-Transcript

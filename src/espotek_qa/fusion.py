@@ -45,6 +45,15 @@ class VmSpec:
     usb_controller: str
     cds: list[Path] = field(default_factory=list)
     usb_passthrough: bool = True
+    # "efi" (32- or 64-bit to match guest_os) or "bios": Windows 7 boots from BIOS alone.
+    firmware: str = "efi"
+    # Where the disk is: "nvme" (nvme0:0), or "ide" (ide0:0) for Windows 7, which has no
+    # inbox NVMe driver. CDs are on SATA either way.
+    disk_bus: str = "nvme"
+
+    @property
+    def disk_device(self) -> str:
+        return {"nvme": "nvme0:0", "ide": "ide0:0"}[self.disk_bus]
 
 
 def vmx_path(spec: VmSpec, vmdir: Path) -> Path:
@@ -57,6 +66,8 @@ def write_vmx(cfg: Config, spec: VmSpec, vmdir: Path) -> Path:
     and drops CD and USB entries that `spec` no longer has."""
     if spec.usb_controller not in ("uhci", "xhci"):
         raise ValueError(f"{spec.name}: unknown USB controller {spec.usb_controller!r}")
+    if spec.firmware not in ("efi", "bios"):
+        raise ValueError(f"{spec.name}: unknown firmware {spec.firmware!r}")
     vmx = vmx_path(spec, vmdir)
     keep: dict[str, str] = {}
     if vmx.exists():
@@ -75,11 +86,12 @@ def write_vmx(cfg: Config, spec: VmSpec, vmdir: Path) -> Path:
         # A VM folder that has moved (or a renamed platform) would otherwise make Fusion ask
         # whether it was moved or copied, and nobody answers under `vmrun start ... nogui`.
         "uuid.action": "keep",
-        "firmware": "efi",
+        "firmware": spec.firmware,
         "memsize": str(cfg.vm_memory_mb),
         "numvcpus": str(cfg.vm_cpus),
-        "nvme0.present": "TRUE",
-        "nvme0:0.present": "TRUE",
+        # The IDE controller is part of the virtual chipset; NVMe's has to be added.
+        **({"nvme0.present": "TRUE"} if spec.disk_bus == "nvme" else {}),
+        f"{spec.disk_device}.present": "TRUE",
         "ethernet0.present": "TRUE",
         "ethernet0.connectionType": "nat",
         "ethernet0.virtualDev": spec.nic,
@@ -122,8 +134,8 @@ def write_vmx(cfg: Config, spec: VmSpec, vmdir: Path) -> Path:
     # Once the VM has a snapshot it runs on a child disk (disk-000001.vmdk, ...) that Fusion
     # records here. Pointing it back at the base disk would write into the snapshot itself:
     # a session did that once, and the golden image had to be rebuilt.
-    if "nvme0:0.fileName" not in keep:
-        lines["nvme0:0.fileName"] = DISK
+    if f"{spec.disk_device}.fileName" not in keep:
+        lines[f"{spec.disk_device}.fileName"] = DISK
     keep.update(lines)
     vmx.write_text("".join(f'{k} = "{v}"\n' for k, v in keep.items()))
     return vmx

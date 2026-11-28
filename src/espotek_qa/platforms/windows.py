@@ -1,5 +1,7 @@
-"""Windows guests: Windows 10 and Windows 11 (unactivated), each from Microsoft's official
-ISO, installed unattended into a golden image of its own. GUI work runs inside the
+"""Windows guests: Windows 7 SP1, Windows 10 (each 64- and 32-bit) and Windows 11, unactivated,
+each from Microsoft's ISO, installed unattended into a golden image of its own. Every
+command the host runs in them, and every script in guest/windows, works in Windows 7's
+PowerShell 2.0 and without the modules Windows 8 added. GUI work runs inside the
 auto-logged-on desktop session through scheduled tasks (see qa-job.ps1),
 because programs started from an ssh session have no visible desktop."""
 
@@ -45,12 +47,28 @@ OPENSSH_MSI = {
     "x86": ("OpenSSH-Win32-v10.0.0.0.msi", "da3791ec28d1ab480466cf45b9983a747f8f046c86f4ffb99d9f7a6055982c04"),
 }
 # VMware Tools, for the SVGA 3D display driver and its OpenGL: Windows alone has the Basic
-# Display Adapter, with GL 1.1. For x64 guests it comes from Fusion's own bundle (covered by
-# its code signature). Fusion bundles no 32-bit Windows tools, and VMware Tools 12.5 dropped
-# 32-bit Windows, so x86 guests need 12.4.5's ISO (setup.exe is the 32-bit installer), put by
-# hand in the cache; install-vmtools.ps1 checks its setup's Authenticode signature.
+# Display Adapter, with GL 1.1. For 64-bit Windows 10 and 11 it comes from Fusion's own
+# bundle (covered by its code signature). Fusion bundles no tools for 32-bit Windows or for
+# Windows 7, and VMware Tools 12.5 dropped 32-bit Windows, so those guests use 12.4.5's ISO
+# (setup.exe for 32-bit, setup64.exe for 64-bit), put in the cache by hand: its sectors are
+# hashed in VMware's .sha file, which VMware's .sig signs, and install-vmtools.ps1 also checks
+# its setup's Authenticode signature.
 VMWARE_TOOLS_BUNDLED = FUSION_LIB / "isoimages" / "x86_x64"
-VMWARE_TOOLS_X86_URL = "https://packages.vmware.com/tools/releases/12.4.5/windows/VMware-tools-windows-12.4.5-23787635.iso"
+VMWARE_TOOLS_1245_URL = "https://packages.vmware.com/tools/releases/12.4.5/windows/VMware-tools-windows-12.4.5-23787635.iso"
+# A fresh Windows 7 SP1 can't verify SHA-256 signatures, which VMware Tools 12.4.5 and the
+# app's driver packages need: the servicing stack update KB4490628 and the SHA-2 update
+# KB4474419, from the Microsoft Update Catalog (whose file names carry their SHA-1).
+WINDOWS7_UPDATE_URL = "https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/"
+WINDOWS7_UPDATES = {
+    "x64": [("2019/03/windows6.1-kb4490628-x64_d3de52d6987f7c8bdc2c015dca69eac96047c76e.msu",
+             "8075f6d889bcb27be6f52ed47081675e5bb8a5390f2f5bfe4ec27a2bb70cbf5e"),
+            ("2019/09/windows6.1-kb4474419-v3-x64_b5614c6cea5cb4e198717789633dca16308ef79c.msu",
+             "99312df792b376f02e25607d2eb3355725c47d124d8da253193195515fe90213")],
+    "x86": [("2019/03/windows6.1-kb4490628-x86_3cdb3df55b9cd7ef7fcb24fc4e237ea287ad0992.msu",
+             "b86849fda570f906012992a033f6342373c00a3b3ec0089780eabb084a9a0182"),
+            ("2019/09/windows6.1-kb4474419-v3-x86_0f687d50402790f340087c576886501b3223bec6.msu",
+             "8cf49fc7ac61e0b217859313a96337b149ab41b3307eb0d9529615142ea34c6c")],
+}
 VMWARE_GPU = "VMware SVGA 3D"
 # The machine field of each exe's PE header, as the guest prints it
 PE_MACHINE = {"x64": "8664", "x86": "14c"}
@@ -69,14 +87,20 @@ def win_join(*parts: str) -> str:
 @dataclass(frozen=True)
 class WindowsVersion:
     """A Windows release under test: its platform and target name, VMware's guest OS id for
-    it, the page Microsoft offers its ISO on, and its architecture ("x64" or "x86"). A 32-bit
-    guest boots the same way as a 64-bit one: Fusion gives it 32-bit UEFI firmware (EFI32.ROM)
-    and the x86 ISO carries bootia32.efi and efisys_noprompt.bin."""
+    it, where its ISO comes from, its architecture ("x64" or "x86") and its family. A 32-bit
+    Windows 10 boots the same way as a 64-bit one: Fusion gives it 32-bit UEFI firmware
+    (EFI32.ROM) and the x86 ISO carries bootia32.efi and efisys_noprompt.bin.
+
+    Family "win7" is Windows 7 SP1, whose VM is built differently (FINDINGS.md, Windows 7):
+    BIOS (32-bit Windows 7 has no UEFI support), an IDE disk (no inbox NVMe driver), e1000 and
+    UHCI (no inbox e1000e or xHCI drivers), its own answer file, and the SHA-2 updates before
+    VMware Tools. Family "win10" is Windows 10 and 11."""
     name: str
     label: str
     guest_os: str
-    iso_page: str
+    iso_source: str
     arch: str
+    family: str
 
     @property
     def unattend_arch(self) -> str:
@@ -84,17 +108,21 @@ class WindowsVersion:
         return {"x64": "amd64", "x86": "x86"}[self.arch]
 
 
-WINDOWS_10 = WindowsVersion("windows10", "Windows 10", "windows9-64",
-                            "https://www.microsoft.com/software-download/windows10ISO", "x64")
-WINDOWS_10_X86 = WindowsVersion("windows10-x86", "Windows 10 (32-bit)", "windows9",
-                                "https://www.microsoft.com/software-download/windows10ISO", "x86")
+WIN10_ISO_PAGE = "https://www.microsoft.com/software-download/windows10ISO"
+# Microsoft no longer offers Windows 7; the owner's copies are Microsoft's retail Home Premium
+# SP1 ISOs (Win7_HomePrem_SP1_English_x32.iso / _x64.iso), checked against MSDN's SHA-1s.
+WIN7_ISO_SOURCE = "the owner (Microsoft no longer offers Windows 7)"
+WINDOWS_7 = WindowsVersion("windows7", "Windows 7", "windows7-64", WIN7_ISO_SOURCE, "x64", "win7")
+WINDOWS_7_X86 = WindowsVersion("windows7-x86", "Windows 7 (32-bit)", "windows7", WIN7_ISO_SOURCE, "x86", "win7")
+WINDOWS_10 = WindowsVersion("windows10", "Windows 10", "windows9-64", WIN10_ISO_PAGE, "x64", "win10")
+WINDOWS_10_X86 = WindowsVersion("windows10-x86", "Windows 10 (32-bit)", "windows9", WIN10_ISO_PAGE, "x86", "win10")
 WINDOWS_11 = WindowsVersion("windows11", "Windows 11", "windows11-64",
-                            "https://www.microsoft.com/software-download/windows11", "x64")
+                            "https://www.microsoft.com/software-download/windows11", "x64", "win10")
 
 
 def iso_help(version: WindowsVersion) -> str:
-    return (f"Download the {version.label} {version.arch} ISO (English) in a browser from {version.iso_page}, "
-            f"then run `qa vm build {version.name} --iso <file>`. Microsoft refuses automated ISO requests.")
+    return (f"Get the {version.label} {version.arch} ISO (English) from {version.iso_source}, then run "
+            f"`qa vm build {version.name} --iso <file>`. Microsoft refuses automated ISO requests.")
 
 
 def windows_iso_dir(version: WindowsVersion) -> Path:
@@ -115,7 +143,8 @@ def windows_iso(version: WindowsVersion) -> tuple[Path, str]:
 
 
 def autounattend(version: WindowsVersion, password: str) -> str:
-    return ((GUEST_FILES / "autounattend.xml").read_text()
+    name = "autounattend-win7.xml" if version.family == "win7" else "autounattend.xml"
+    return ((GUEST_FILES / name).read_text()
             .replace("{{ARCH}}", version.unattend_arch).replace("{{PASSWORD}}", password))
 
 
@@ -181,14 +210,13 @@ def noprompt_iso(iso: Path, sha: str) -> Path:
 
 
 def vmware_tools_iso(version: WindowsVersion) -> Path:
-    if version.arch == "x64":
+    if version.family == "win10" and version.arch == "x64":
         return VMWARE_TOOLS_BUNDLED / "windows.iso"
-    d = PATHS.cache / "vmware-tools-x86"
+    d = PATHS.cache / "vmware-tools-12.4.5"
     isos = sorted(d.glob("*.iso"))
     if len(isos) != 1:
-        raise FileNotFoundError(f"{version.name} needs VMware Tools 12.4.5 for 32-bit Windows: expected exactly one "
-                                f".iso in {d}, found {[i.name for i in isos]}. Fetch {VMWARE_TOOLS_X86_URL} "
-                                f"into {d}.")
+        raise FileNotFoundError(f"{version.name} needs VMware Tools 12.4.5: expected exactly one .iso in {d}, "
+                                f"found {[i.name for i in isos]}. Fetch {VMWARE_TOOLS_1245_URL} into {d}.")
     return isos[0]
 
 
@@ -200,7 +228,7 @@ def vmware_tools(version: WindowsVersion) -> dict:
 
 def display_adapters(guest: Guest) -> str:
     """The guest's display adapters and their driver versions, one per line."""
-    r = guest.run("Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + ' ' + $_.DriverVersion }",
+    r = guest.run("Get-WmiObject Win32_VideoController | ForEach-Object { $_.Name + ' ' + $_.DriverVersion }",
                   timeout=SLOW)
     return r.stdout.strip()
 
@@ -235,8 +263,13 @@ class WindowsPlatform:
                 "/NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Null; if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }; exit 0")
 
     def _spec(self, *, cds: list[Path], usb: bool) -> VmSpec:
-        # e1000e and NVMe have drivers in Windows itself, so the network and disk work before
-        # VMware Tools (installed for its display driver) is.
+        # The NIC, disk and USB controller have drivers in Windows itself, so they work before
+        # VMware Tools (installed for its display driver) is. Windows 7 has none for e1000e,
+        # NVMe or xHCI, and 32-bit Windows 7 can't boot from UEFI.
+        if self.version.family == "win7":
+            return VmSpec(name="qa-windows", guest_os=self.version.guest_os, nic="e1000", mac=MAC,
+                          vnc_port=VNC_PORT, usb_controller="uhci", cds=cds, usb_passthrough=usb,
+                          firmware="bios", disk_bus="ide")
         return VmSpec(name="qa-windows", guest_os=self.version.guest_os, nic="e1000e", mac=MAC, vnc_port=VNC_PORT,
                       usb_controller="xhci", cds=cds, usb_passthrough=usb)
 
@@ -255,10 +288,10 @@ class WindowsPlatform:
         job = {"argv": argv, "cwd": self.abs_path(), "log": log_path, "exit_file": exit_file}
         b64 = base64.b64encode(json.dumps(job).encode()).decode()
         guest.run(
-            f"Remove-Item -Force -ErrorAction Ignore {ps_quote(exit_file)}; "
+            f"Remove-Item -Force -ErrorAction SilentlyContinue {ps_quote(exit_file)}; "
             f"[IO.File]::WriteAllText({ps_quote(job_file)}, "
             f"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{b64}'))); "
-            f"Start-ScheduledTask -TaskName {task}",
+            f"schtasks.exe /run /tn {task} | Out-Null; exit $LASTEXITCODE",
             timeout=SLOW,
         )
 
@@ -310,12 +343,14 @@ class WindowsPlatform:
     def last_line(self, guest: Guest, path: str) -> str:
         p = ps_quote(path)
         try:
-            return guest.run(f"if (Test-Path {p}) {{ Get-Content -Tail 1 {p} }}", timeout=SLOW).stdout.strip()
+            return guest.run(f"if (Test-Path {p}) {{ Get-Content {p} | Select-Object -Last 1 }}",
+                             timeout=SLOW).stdout.strip()
         except subprocess.TimeoutExpired:  # busy guest, as in job_exit_code_or_none
             return ""
 
     def stop_auto_qa(self, guest: Guest) -> None:
-        guest.run("Get-Process labrador -ErrorAction Ignore | Stop-Process -Force", timeout=SLOW, check=False)
+        guest.run("Get-Process labrador -ErrorAction SilentlyContinue | Stop-Process -Force", timeout=SLOW,
+                  check=False)
 
     # --- golden image ----------------------------------------------------------------
 
@@ -351,7 +386,9 @@ class WindowsPlatform:
                 raise FileExistsError(f"{d} is already a finished golden image; pass --force to rebuild it")
         else:
             d = prepare_vm_dir(self, cfg, force=force)
-            boot_iso = noprompt_iso(iso, iso_sha)
+            # Under BIOS, Setup's "Press any key to boot from CD" waits only when the disk is
+            # bootable, and a new disk isn't; under UEFI it always does (noprompt_iso).
+            boot_iso = noprompt_iso(iso, iso_sha) if self._spec(cds=[], usb=False).firmware == "efi" else iso
             config_iso = d / "config.iso"
             self._config_iso(cfg, config_iso)
             vdiskmanager("-c", "-s", DISK_SIZE, "-a", "lsilogic", "-t", "0", str(d / DISK))
@@ -375,6 +412,8 @@ class WindowsPlatform:
                       timeout=3600, check=False, log_to=workdir / "provision.log")
             if r.returncode != 0 or "provisioned" not in r.stdout:
                 raise RuntimeError(f"{self.name}: provisioning failed (exit {r.returncode}); see {workdir / 'provision.log'}")
+            if self.version.family == "win7":
+                self._install_sha2_updates(g, vm, workdir)
             self._install_vmware_tools(g, vm, workdir)
             self._settle(g, vm, workdir)
             self._verify_desktop_jobs(g, vm, workdir)
@@ -431,18 +470,40 @@ class WindowsPlatform:
                   timeout=1800, check=False, log_to=workdir / "vmtools.log")
         if r.returncode != 0 or "vmtools: installed" not in r.stdout:
             raise RuntimeError(f"{self.name}: VMware Tools install failed (exit {r.returncode}); see {workdir / 'vmtools.log'}")
-        g.run("Restart-Computer -Force", timeout=SLOW, check=False)
-        deadline = time.monotonic() + 600
-        while g.responds():
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"{self.name}: the guest never went down for the reboot after VMware Tools")
-            time.sleep(5)
-        g.wait_ssh(900, alive=vm.running)
+        self._reboot(g, vm, "VMware Tools")
         adapters = display_adapters(g)
         (workdir / "display-adapters.txt").write_text(adapters + "\n")
         if VMWARE_GPU not in adapters:
             raise RuntimeError(f"{self.name}: no {VMWARE_GPU} adapter after installing VMware Tools: {adapters!r}")
         log(f"{self.name}: display adapter {adapters}")
+
+    def _reboot(self, g: Guest, vm: Vm, after: str) -> None:
+        """Restart the guest and wait for sshd. It comes back at the same address (DHCP keys
+        its lease on the fixed MAC)."""
+        g.run("Restart-Computer -Force", timeout=SLOW, check=False)
+        deadline = time.monotonic() + 600
+        while g.responds():
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"{self.name}: the guest never went down for the reboot after {after}")
+            time.sleep(5)
+        g.wait_ssh(900, alive=vm.running)
+
+    def _install_sha2_updates(self, g: Guest, vm: Vm, workdir: Path) -> None:
+        """Windows 7: the servicing stack update, then the SHA-2 code signing update, each
+        followed by a reboot (Microsoft asks for one before any further update), so
+        SHA-256-signed installers and drivers (VMware Tools 12.4.5, the app's) are accepted."""
+        g.put(GUEST_FILES / "install-updates.ps1", "/C:/qa/install-updates.ps1")
+        for path, sha in WINDOWS7_UPDATES[self.version.arch]:
+            name = path.rsplit("/", 1)[1]
+            log(f"{self.name}: installing {name}")
+            msu = download(WINDOWS7_UPDATE_URL + path, PATHS.cache / "images" / "windows7-updates" / name, sha256=sha)
+            g.put(msu, f"/C:/qa/{name}")
+            r = g.run(rf"powershell -NoProfile -ExecutionPolicy Bypass -File C:\qa\install-updates.ps1 "
+                      rf"{ps_quote(win_join('C:', 'qa', name))}",
+                      timeout=3600, check=False, log_to=workdir / "updates.log")
+            if r.returncode != 0 or "updates: installed" not in r.stdout:
+                raise RuntimeError(f"{self.name}: {name} failed (exit {r.returncode}); see {workdir / 'updates.log'}")
+            self._reboot(g, vm, name)
 
     def _settle(self, g: Guest, vm: Vm, workdir: Path) -> None:
         """Have the just-installed Windows finish its post-install work in the golden image, with
@@ -453,7 +514,8 @@ class WindowsPlatform:
         does the rest (Defender, .NET, Automatic Maintenance) and the guest is left until it is
         quiet again."""
         g.put(GUEST_FILES / "settle.ps1", "/C:/qa/settle.ps1")
-        for step in ("updates-off", "work"):
+        # The work step's Defender cmdlets and Automatic Maintenance are Windows 8 and later.
+        for step in ("updates-off",) if self.version.family == "win7" else ("updates-off", "work"):
             r = g.run(rf"powershell -NoProfile -ExecutionPolicy Bypass -File C:\qa\settle.ps1 -Step {step}",
                       timeout=3600, check=False, log_to=workdir / "settle.log")
             for line in r.stdout.replace("\r", "").splitlines():
@@ -512,9 +574,8 @@ def pe_machine_cmd(exe: str) -> str:
 
 def _device_status(guest: Guest) -> str:
     return guest.run(
-        "Get-PnpDevice -PresentOnly | Where-Object InstanceId -like 'USB\\VID_03EB*' | "
-        "ForEach-Object { '{0} | {1} | {2} | {3}' -f $_.InstanceId, $_.Status, $_.FriendlyName, "
-        "(Get-PnpDeviceProperty -InstanceId $_.InstanceId -KeyName DEVPKEY_Device_Service).Data }",
+        "Get-WmiObject Win32_PnPEntity | Where-Object { $_.DeviceID -like 'USB\\VID_03EB*' } | "
+        "ForEach-Object { '{0} | {1} | {2} | {3}' -f $_.DeviceID, $_.Status, $_.Name, $_.Service }",
         timeout=SLOW, check=False).stdout.strip()
 
 
@@ -549,10 +610,11 @@ class WindowsTarget:
                           f"PE machine {machine}, expected {want}")
         # As on macOS: any variant-3 image; the --auto-qa firmware test checks it is the right one.
         r = guest.run(f"(Get-ChildItem {ps_quote(win_join(APP_DIR, 'assets', 'firmware'))} "
-                      f"-Filter 'labrafirm_*_03.hex').Name", timeout=SLOW, check=False)
+                      f"-Filter 'labrafirm_*_03.hex') | ForEach-Object {{ $_.Name }}", timeout=SLOW, check=False)
         checks.require("file.firmware", r"AIO firmware (assets\firmware\labrafirm_*_03.hex) installed",
                        r.returncode == 0 and bool(r.stdout.split()), r.stdout.strip())
-        drivers = guest.run("pnputil /enum-drivers", timeout=SLOW, log_to=log_to).stdout.lower()
+        # DISM lists each package's original .inf name on Windows 7 too (pnputil -e doesn't).
+        drivers = guest.run("dism.exe /online /get-drivers /format:table", timeout=SLOW, log_to=log_to).stdout.lower()
         for inf in ("labrador.inf", "atxmega32a4u.inf", "usbgobindar_dummy_device.inf"):
             checks.record(f"driver_store.{inf}", f"Driver package {inf} staged in the driver store", inf in drivers)
         # Give PnP a moment to bind the newly staged driver to the attached board.

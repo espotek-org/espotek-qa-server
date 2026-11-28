@@ -3,14 +3,26 @@ from pathlib import Path
 
 import pytest
 from espotek_qa.platforms import windows
-from espotek_qa.platforms.windows import OPENSSH_MSI, WINDOWS_10, WINDOWS_10_X86, WINDOWS_11, autounattend
+from espotek_qa.platforms.windows import (OPENSSH_MSI, WINDOWS_7, WINDOWS_7_X86, WINDOWS_10, WINDOWS_10_X86,
+                                          WINDOWS_11, WindowsPlatform, autounattend)
 
 
-@pytest.mark.parametrize("version, arch", [(WINDOWS_10, "amd64"), (WINDOWS_11, "amd64"), (WINDOWS_10_X86, "x86")])
+@pytest.mark.parametrize("version, arch", [(WINDOWS_10, "amd64"), (WINDOWS_11, "amd64"), (WINDOWS_10_X86, "x86"),
+                                           (WINDOWS_7, "amd64"), (WINDOWS_7_X86, "x86")])
 def test_answer_file_is_for_the_guests_architecture(version, arch):
     xml = autounattend(version, "pw")
     assert "{{" not in xml
     assert set(re.findall(r'processorArchitecture="([^"]+)"', xml)) == {arch}
+    # Windows 7 boots from BIOS (an MBR layout, no EFI partition) and names its edition
+    assert ("<Type>EFI</Type>" in xml) == (version.family == "win10")
+    assert ("Windows 7 HOMEPREMIUM" in xml) == (version.family == "win7")
+
+
+def test_windows_7_gets_hardware_it_has_drivers_for():
+    spec = WindowsPlatform(WINDOWS_7_X86)._spec(cds=[], usb=True)
+    assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("bios", "ide", "e1000", "uhci")
+    spec = WindowsPlatform(WINDOWS_10)._spec(cds=[], usb=True)
+    assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("efi", "nvme", "e1000e", "xhci")
 
 
 def test_each_architecture_gets_its_own_openssh():
@@ -18,16 +30,17 @@ def test_each_architecture_gets_its_own_openssh():
     assert OPENSSH_MSI[WINDOWS_10_X86.arch][0] == "OpenSSH-Win32-v10.0.0.0.msi"
 
 
-def test_32_bit_tools_must_be_put_in_the_cache_by_hand(tmp_path: Path, monkeypatch):
+def test_tools_12_4_5_must_be_put_in_the_cache_by_hand(tmp_path: Path, monkeypatch):
     from espotek_qa.config import Paths
 
     monkeypatch.setattr(windows, "PATHS", Paths(tmp_path))
     with pytest.raises(FileNotFoundError, match="VMware Tools 12.4.5"):
         windows.vmware_tools_iso(WINDOWS_10_X86)
-    iso = tmp_path / "cache" / "vmware-tools-x86" / "VMware-tools-windows-12.4.5-23787635.iso"
+    iso = tmp_path / "cache" / "vmware-tools-12.4.5" / "VMware-tools-windows-12.4.5-23787635.iso"
     iso.parent.mkdir(parents=True)
     iso.write_bytes(b"x")
-    assert windows.vmware_tools_iso(WINDOWS_10_X86) == iso
+    for version in (WINDOWS_10_X86, WINDOWS_7, WINDOWS_7_X86):
+        assert windows.vmware_tools_iso(version) == iso
     assert windows.vmware_tools_iso(WINDOWS_10).name == "windows.iso"
 
 

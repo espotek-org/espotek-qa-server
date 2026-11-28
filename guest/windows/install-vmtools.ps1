@@ -8,16 +8,18 @@ $ProgressPreference = 'SilentlyContinue'
 
 # By label: during the image build the Windows install CD is attached too, with a setup.exe
 # of its own.
-$cds = @(Get-Volume | Where-Object { $_.DriveType -eq 'CD-ROM' -and $_.FileSystemLabel -eq 'VMware Tools' })
+# WMI, not Get-Volume: Windows 7 has no Storage module. DriveType 5 is a CD; DriveLetter has its colon.
+$all = @(Get-WmiObject Win32_Volume -Filter 'DriveType=5')
+$cds = @($all | Where-Object { $_.Label -eq 'VMware Tools' })
 if ($cds.Count -ne 1) {
-    $all = (Get-Volume | Where-Object DriveType -eq 'CD-ROM' | ForEach-Object { "$($_.DriveLetter): '$($_.FileSystemLabel)'" }) -join ', '
-    throw "expected one CD labelled 'VMware Tools', found: $all"
+    throw "expected one CD labelled 'VMware Tools', found: $(($all | ForEach-Object { "$($_.DriveLetter) '$($_.Label)'" }) -join ', ')"
 }
-$drive = "$($cds[0].DriveLetter):"
+$drive = $cds[0].DriveLetter
 # Fusion's bundled tools (64-bit only since 12.5) have a single setup.exe; 12.4.5's ISO, for
 # 32-bit guests, has setup.exe for 32-bit Windows and setup64.exe for 64-bit.
-$setup = if ([Environment]::Is64BitOperatingSystem -and (Test-Path "$drive\setup64.exe")) { "$drive\setup64.exe" } `
-         else { "$drive\setup.exe" }
+# (Environment.Is64BitOperatingSystem is .NET 4, which PowerShell 2.0 doesn't run on.)
+$is64 = (Get-WmiObject Win32_OperatingSystem).OSArchitecture -eq '64-bit'
+$setup = if ($is64 -and (Test-Path "$drive\setup64.exe")) { "$drive\setup64.exe" } else { "$drive\setup.exe" }
 $sig = Get-AuthenticodeSignature $setup
 Write-Output "vmtools: $setup, signature $($sig.Status) by $($sig.SignerCertificate.Subject)"
 if ($sig.Status -ne 'Valid') { throw "VMware Tools setup is not validly signed: $($sig.Status)" }
