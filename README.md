@@ -184,3 +184,11 @@ release is tested by its own code. This server adds the install checks and
 relies only on the contract described in [CLAUDE.md](CLAUDE.md). Releases
 from before `--auto-qa` still get the install checks, and their runs say the
 build doesn't support `--auto-qa`.
+
+The install checks end with three of the installed `labrador-cli` against the
+board (`cli_checks.py`), since `--auto-qa` drives the board in-process and
+would otherwise leave the command-line tool untested: `info` finds the board on
+this release's firmware, `measure` reads an 831 Hz sine on CH1 and an 831 Hz
+triangle on CH2, and `capture` triggers on an 831 Hz square and writes its CSV.
+A command that hangs is killed and fails its own check, so the app's tests
+still get the board.

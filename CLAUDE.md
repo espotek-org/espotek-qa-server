@@ -132,7 +132,9 @@ the next batch of new tests; that must not happen again.
      wiped before and after every run
 3. In the session the server installs the asset the way a user would and runs
    its own install checks (installer exit code, files, drivers, udev rule and
-   permissions, the .deb's dependency closure, codesign/notarization), then
+   permissions, the .deb's dependency closure, codesign/notarization, and
+   three checks of the installed `labrador-cli` against the board at 831 Hz:
+   `info`, `measure` and a triggered `capture`, in `cli_checks.py`), then
    runs the installed app's QA: `labrador --auto-qa <out_dir>`, followed by
    the request's `--auto-qa-level`, `--auto-qa-tests` and `--auto-qa-repeat`
    when it isn't the default (on Windows through the desktop-session job runner). It follows `<out_dir>/progress.log`
