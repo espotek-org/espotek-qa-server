@@ -24,8 +24,17 @@ flashed it back.
   before udev. A fast PC is at least as exposed.
 - The same function already waits out this race on the way back, when it
   connects to the application's device after the flash.
-- Fix (bot branch `librador-flash-wait-bootloader-openable`): on Linux the
-  wait for the bootloader ends when its device can be opened.
+- Repetition does not show it: 40 round trips (linux-appimage and linux-deb,
+  `--tests firmware --repeat 20`) passed without any fix (run
+  20261128-194856-a45fcc0). Holding udev does: with the guest's event queue
+  stopped (`udevadm control --stop-exec-queue`) and released 2 s after the
+  bootloader appeared, its node sat at `crw------- root:root` and
+  `labrador-cli update-firmware --force` failed 3 times of 3, leaving the
+  board in its bootloader (`~/qa-bot/udev_race_test.py`).
+- Fix (bot PR #493, branch `librador-flash-wait-bootloader-openable`): on
+  Linux the wait for the bootloader ends when its device can be opened. With
+  it the same test succeeded 3 times of 3, and 40 round trips passed (run
+  20261128-193737-f7d54e9).
 
 ### A fresh bulk session once started with CH2 flat at the top of its range (2026-11-29)
 In run 20261128-144654-08ce63a, linux-appimage's `hw.transport.bulk.measure`
