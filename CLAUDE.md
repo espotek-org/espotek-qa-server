@@ -162,8 +162,9 @@ the next batch of new tests; that must not happen again.
    so that Spotlight leaves it alone: until 2026-11-29 every pull swapped in
    the whole directory, Spotlight indexed it at up to 200% of this two-core
    host's CPU, and the guests' USB streams lost frames in those seconds
-   (FINDINGS.md). Nothing a run writes while a VM is up belongs in a
-   directory Spotlight indexes.
+   (FINDINGS.md). Nothing a run writes while a target runs belongs in a
+   directory Spotlight indexes; the macOS target's directory in `qamac`'s
+   home is `qa-run.noindex` for the same reason.
    It has `complete` (false until the target is finished, with a null
    `result` until then) and `progress` (`phase`, `done`, `total`, the latest
    progress `line`, `updated_at`); `total` is the install checks plus the

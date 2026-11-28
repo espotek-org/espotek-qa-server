@@ -22,7 +22,10 @@ from . import Installed
 
 USER = "qamac"
 HOME = f"/Users/{USER}"
-STAGE = "qa-run"
+# The run's directory in qamac's home. It ends in .noindex so that Spotlight doesn't index the
+# captures, plots and screenshots the app writes there while it streams from the board on this
+# same machine (FINDINGS.md, 2026-11-29: Spotlight indexing a run's output cost VMs USB frames).
+STAGE = "qa-run.noindex"
 APP = f"{HOME}/Applications/Labrador.app"
 
 # Everything a previous run (or a user) could have left behind.
