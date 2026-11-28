@@ -11,8 +11,9 @@ lock = "/Users/Shared/labrador-board.lock"
 usb_ids = ["03eb:ba94", "03eb:2fe4", "03eb:a000"]
 
 [run]
-# linux, windows10 and windows11 run in VMware Fusion VMs; macos runs natively in the qamac account.
-platforms = ["linux", "windows10", "windows11", "macos"]
+# Every platform runs in a VMware Fusion VM except macos, which runs natively in the qamac
+# account. Each VM platform needs its golden image (`qa vm build <platform>`; see README).
+platforms = ["linux", "linux-i386", "windows7", "windows7-x86", "windows10", "windows10-x86", "windows11", "macos"]
 
 [vm]
 memory_mb = 4096
