@@ -6,6 +6,69 @@ done about it.
 
 ## The Labrador and the app
 
+### On Linux a firmware update can start erasing before the bootloader can be opened (2026-11-29)
+linux-appimage failed its firmware round trip in run 20261128-175631-a45fcc0:
+the first flash (to the old 0x0007) went through, the second, back to the
+bundled firmware, stopped at its erase with `dfu-programmer: no device
+present`, and the board was left on 0x0007 until the tester's own board check
+flashed it back.
+
+- `desktop_flash_firmware()` sends the board to its bootloader and polls
+  every 100 ms until libusb lists 03eb:2fe4, then erases at once. On Linux a
+  device's node is listed before udev has applied the rule that lets a user
+  open it. dfu-programmer's log of the failure shows the device found and its
+  DFU interface found, and then it moving on to the other devices: the open
+  failed. A successful erase prints `opened interface 0...` at that point.
+- It appeared on the first full run after the tester stopped running its VMs
+  at a reduced priority (below): the guest is quick enough now to get there
+  before udev. A fast PC is at least as exposed.
+- The same function already waits out this race on the way back, when it
+  connects to the application's device after the flash.
+- Fix (bot branch `librador-flash-wait-bootloader-openable`): on Linux the
+  wait for the bootloader ends when its device can be opened.
+
+### A fresh bulk session once started with CH2 flat at the top of its range (2026-11-29)
+In run 20261128-144654-08ce63a, linux-appimage's `hw.transport.bulk.measure`
+opened a new session on bulk and its first capture had CH1 right (2239.7 Hz,
+levels and shape in limits) and CH2 at 2.9434 V in every one of the 5,000
+samples kept, which is the scope's top code at that gain. No frame was lost,
+and the next session (iso1) was normal.
+
+- Either SG2's output sat at its top for that window, or the board was
+  streaming one channel while the host read two, which would leave the CH2
+  half of each frame at a filler value. The capture can't tell which, and the
+  test took only the one capture.
+- The app's window has a watchdog for captures that come up flat
+  (`App.cpp`, "uninitialised-state suspicion"), which resets USB and tries
+  again. `--auto-qa`'s hardware tests and `labrador-cli` go through
+  `DeviceSession` and have no such thing, so they see what a `labrador-cli
+  measure` would return.
+- Seen once in about 13,500 recorded test results, so there is no rate for it
+  and no explanation. It is a fault of the firmware or librador, not of the
+  loopback, and it is not fixed.
+- The suite used to turn it into the error "no upright square fits the
+  samples". It now measures each input's swing first and fails an input that
+  is flat with its level and what should have been there.
+
+### A shape limit had no room for the noise an input is allowed (2026-11-29)
+The shape residual limits (sine 6 %, triangle 3 %, sawtooth 9 %, square 14 %)
+were "about twice the worst clean capture", measured on 2 Vpp signals from one
+generator, and were applied to every signal. The transport tests drive CH2
+with a 1.5 Vpp triangle while SG1 runs too. Over some 400 captures that had
+lost nothing its residual read 0.9 to 3.4 %, and in one run three of them
+failed at 3.002, 3.13 and 3.25 % (two at 4474 Hz on linux-deb-i386, one at
+831 Hz on windows10, run 20261128-175631-a45fcc0).
+
+- The noise on that input, 20 to 37 mV RMS over a window on this board, is
+  1.3 to 2.5 % of a 1.5 V swing by itself, and the noise floor test accepts
+  30 mV. So a board at the noise limit could not have passed these, which is
+  an inconsistency between two limits and not a reading of this board.
+- The limit is now the shape's allowance plus the allowed noise as a fraction
+  of the signal's swing (`tol::shapeResidual`): 5 % for those triangles,
+  4.5 % for a 2 Vpp triangle, 7.5 % for a 2 Vpp sine. A capture broken by
+  lost frames reads 55 to 180 %, and the expected shape must still fit best
+  of the four.
+
 ### On Ubuntu 22.04 and Debian 12, unplugging the board can abort the app (2026-11-28)
 linux-deb-i386 aborted at the start of the firmware round trip in two runs of
 three (exit 134), always with the same line from libusb:
