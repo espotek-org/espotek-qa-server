@@ -6,6 +6,44 @@ done about it.
 
 ## The Labrador and the app
 
+### On Ubuntu 22.04 and Debian 12, unplugging the board can abort the app (2026-11-28)
+linux-deb-i386 aborted at the start of the firmware round trip in two runs of
+three (exit 134), always with the same line from libusb:
+`usbi_mutex_destroy: Assertion `pthread_mutex_destroy(mutex) == 0' failed.`
+It has nothing to do with 32 bits. The i386 guest is Debian 12, whose system
+libusb is 1.0.26, and the .deb links the system libusb.
+
+- A run under gdb in the guest (`~/qa-bot/i386_fw_gdb.py`) gave the
+  backtrace: `libusb_close` <- `usbCallHandler::teardown_connection` <-
+  `desktop_flash_firmware` <- `librador_flash_firmware`, on the only thread
+  using the handle.
+- libusb 1.0.25 and 1.0.26 have a bug in `libusb_set_interface_alt_setting`:
+  when the device is no longer attached it calls
+  `usbi_mutex_unlock(&dev_handle->lock)` without having locked it (1.0.24 and
+  1.0.27 are balanced; checked in the four releases' `core.c`). The mutex then
+  looks held for good, and `libusb_close`, which destroys it, trips the
+  assertion that the same two releases have in `threads_posix.h`.
+- librador's teardown deselects the streaming alt setting before closing,
+  "best effort" when the board has already left. So the crash needs only a
+  board that has gone before the teardown: sent to its bootloader for a flash,
+  or unplugged. Whether it happens is a race with libusb's hotplug thread
+  marking the device detached.
+- Unplugging was tried directly in the Debian 12 guest (`~/qa-bot/
+  unplug_test.py`): the app running and streaming, then the board's USB device
+  removed through sysfs (`remove`, which produces the kernel's remove event as
+  an unplug does). The app aborted with that assertion in 2 of 3 tries.
+  Deauthorising the device instead, which leaves the device node and sends no
+  remove event, never reproduced it (5 of 5 survived), because libusb never
+  sees the board go.
+- Ubuntu 22.04 ships libusb 1.0.25, Debian 12 ships 1.0.26; Ubuntu 24.04 (the
+  tester's x86_64 guest) ships 1.0.27, which is why linux-deb never showed it.
+  The AppImage, macOS and Windows builds carry their own libusb.
+- Fix (bot PR #492, branch `librador-teardown-gone-device`): the teardown asks
+  the board for its status first and deselects the alt setting only if it
+  answers. With it (`qa/suite-next` at 5cafb9b) the app survived 3 of 3
+  unplugs in the same guest, and `--tests firmware --repeat 6` on
+  linux-deb-i386 passed all six round trips (run 20261128-112814-5cafb9b).
+
 ### Every librador session leaked 146 MB, which ended the 32-bit runs (2026-11-28)
 The 32-bit Windows 10 target never finished `--auto-qa`: with the 831 Hz battery
 it ended in `terminate called after throwing an instance of 'std::bad_alloc'`
