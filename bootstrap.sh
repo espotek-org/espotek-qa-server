@@ -318,6 +318,10 @@ install_daemon com.espotek.qa.tunnel <<EOF
   <key>StandardErrorPath</key><string>$WEB_HOME/Library/Logs/espotek-qa-tunnel.log</string>
 </dict></plist>
 EOF
+# The two jobs that start QA runs are ProcessType Interactive: a launchd daemon without it
+# runs, with everything it starts, at a reduced scheduling priority (20 where a process started
+# from a terminal has 31). The VM inherited that, and every hardware test in a run started by
+# these jobs took two to three times as long as in one started by hand (FINDINGS.md, 2026-11-29).
 install_daemon com.espotek.qa.poll <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -330,6 +334,7 @@ install_daemon com.espotek.qa.poll <<EOF
     <key>PATH</key><string>/usr/local/bin:/opt/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>StartInterval</key><integer>900</integer>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>$QA_HOME/logs/poll.log</string>
   <key>StandardErrorPath</key><string>$QA_HOME/logs/poll.log</string>
 </dict></plist>
@@ -351,6 +356,7 @@ install_daemon com.espotek.qa.dispatch <<EOF
   <key>QueueDirectories</key><array><string>$QA_HOME/requests</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>$QA_HOME/logs/dispatch.log</string>
   <key>StandardErrorPath</key><string>$QA_HOME/logs/dispatch.log</string>
 </dict></plist>
