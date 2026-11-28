@@ -23,6 +23,8 @@ def test_windows_7_gets_hardware_it_has_drivers_for():
     assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("bios", "ide", "e1000", "uhci")
     spec = WindowsPlatform(WINDOWS_10)._spec(cds=[], usb=True)
     assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("efi", "nvme", "e1000e", "xhci")
+    # 32-bit Windows 10's NVMe driver crashes on Fusion's controller
+    assert WindowsPlatform(WINDOWS_10_X86)._spec(cds=[], usb=True).disk_bus == "ide"
 
 
 def test_each_architecture_gets_its_own_openssh():

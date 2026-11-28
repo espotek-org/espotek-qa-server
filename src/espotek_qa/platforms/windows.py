@@ -270,8 +270,11 @@ class WindowsPlatform:
             return VmSpec(name="qa-windows", guest_os=self.version.guest_os, nic="e1000", mac=MAC,
                           vnc_port=VNC_PORT, usb_controller="uhci", cds=cds, usb_passthrough=usb,
                           firmware="bios", disk_bus="ide")
+        # 32-bit Windows 10's stornvme.sys crashes on Fusion's NVMe controller as Setup starts
+        # (KMODE_EXCEPTION_NOT_HANDLED, then a reboot loop, 2026-11-28), so its disk is IDE.
         return VmSpec(name="qa-windows", guest_os=self.version.guest_os, nic="e1000e", mac=MAC, vnc_port=VNC_PORT,
-                      usb_controller="xhci", cds=cds, usb_passthrough=usb)
+                      usb_controller="xhci", cds=cds, usb_passthrough=usb,
+                      disk_bus="ide" if self.version.arch == "x86" else "nvme")
 
     def vm(self, cfg: Config) -> Vm:
         """The golden VM, in its run configuration (the board passed through, no CDs)."""

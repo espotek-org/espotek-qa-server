@@ -6,7 +6,7 @@
   firmware, so both architectures use the same GPT layout.
   The product key is Microsoft's published generic KMS client key for Windows
   10/11 Pro: it only selects the edition, and Windows stays unactivated.
-  Disk 0 is the NVMe drive. The LabConfig keys bypass Windows 11's TPM, Secure
+  Disk 0 is the NVMe drive (IDE on 32-bit Windows 10). The LabConfig keys bypass Windows 11's TPM, Secure
   Boot, RAM and CPU checks, which the VM fails; Windows 10's Setup has none and ignores them.
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
