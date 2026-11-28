@@ -38,7 +38,12 @@ class Guest:
             "-o", "UserKnownHostsFile=/dev/null",
             "-o", "LogLevel=ERROR",
             "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=10",
+            # The TCP connect and the whole ssh handshake. A Windows guest busy with the app's
+            # hardware tests once took over 10 s to send its banner, and that one failed status
+            # poll ended the target (run 20261127-232039, windows11). Windows commands allow
+            # 300 s, so a slow handshake now falls inside the time they already allow a busy
+            # guest; responds() gives up after 30 s, which counts as no answer.
+            "-o", "ConnectTimeout=60",
             "-o", "ServerAliveInterval=15",
             "-o", "ServerAliveCountMax=8",
         ]
