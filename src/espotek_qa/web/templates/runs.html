@@ -72,7 +72,7 @@
   <p class="hint">With none ticked, every target the tester enables is tested.</p>
   <label for="level">Level</label>
   <select id="level" name="level">{% for l in levels %}<option value="{{ l }}" {% if form.level == l %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
-  <p class="hint">quick takes a few minutes and covers the 831 Hz battery; standard is the release suite; thorough runs the long soaks.</p>
+  <p class="hint">quick takes a few minutes and runs 29 tests, its waveform tests drawn from the 831 Hz battery; standard is the release suite, with the whole battery; thorough adds longer soaks.</p>
   <label for="tests">Tests</label>
   <input type="text" id="tests" name="tests" value="{{ form.tests }}" placeholder="every test of the level" list="known-tests" autocomplete="off">
   <datalist id="known-tests">{% for t in known_ids %}<option value="{{ t }}">{% endfor %}</datalist>
