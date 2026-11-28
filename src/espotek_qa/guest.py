@@ -105,6 +105,25 @@ class Guest:
         )
         make_public(local)
 
+    def get_files(self, remote_dir: str, names: list[str], local_dir: Path, *, timeout: float = 1800) -> None:
+        """Copy the named files (paths under remote_dir, forward slashes) to the same paths
+        under local_dir, over one sftp connection. Each arrives under a temporary name and is
+        renamed into place, so nothing reading local_dir sees half a file; like get(), the
+        copies are made readable by every account."""
+        for name in names:
+            if '"' in name or "\n" in name or "\\" in name:
+                raise ValueError(f"{self.name}: can't fetch a file named {name!r}")
+            (local_dir / name).parent.mkdir(parents=True, exist_ok=True)
+        batch = "".join(f'get "{remote_dir}/{name}" "{local_dir / name}.part"\n' for name in names)
+        proc = subprocess.run(["sftp", *self._opts(), "-q", "-P", str(self.port), "-b", "-", f"{self.user}@{self.host}"],
+                              input=batch, capture_output=True, text=True, timeout=timeout)
+        if proc.returncode != 0:
+            raise RuntimeError(f"{self.name}: fetching {len(names)} files from {remote_dir} failed "
+                               f"(sftp exited {proc.returncode}): {proc.stderr[-2000:]}")
+        for name in names:
+            os.replace(f"{local_dir / name}.part", local_dir / name)
+        make_public(local_dir)
+
     def responds(self) -> bool:
         """Whether sshd in the guest answers. A guest that is up but too busy to finish the
         handshake shows up as a hang rather than a refusal, which counts as no."""

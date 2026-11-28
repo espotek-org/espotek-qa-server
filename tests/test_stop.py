@@ -101,13 +101,17 @@ class FakeGuest:
         self.events = events
 
     def run(self, command: str, *, timeout: float, check: bool = True, log_to=None):
-        return subprocess.CompletedProcess(command, 0, "", "")
+        # the snapshot command lists the output directory, as a platform's does
+        listing = "".join(f"{f.stat().st_size} {f.stat().st_mtime_ns} {f.name}\n" for f in sorted(self.app_out.iterdir()))
+        return subprocess.CompletedProcess(command, 0, listing if command == "snapshot" else "", "")
 
     def get(self, remote: str, local: Path, *, timeout: float = 1800) -> None:
-        if remote.endswith("auto-qa.log"):
-            local.write_text("labrador --auto-qa\n")
-        else:
-            shutil.copytree(self.app_out, local)
+        local.write_text("labrador --auto-qa\n")
+
+    def get_files(self, remote_dir: str, names: list[str], local_dir: Path, *, timeout: float = 1800) -> None:
+        local_dir.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            shutil.copyfile(self.app_out / name, local_dir / name)
 
 
 class FakePlatform:

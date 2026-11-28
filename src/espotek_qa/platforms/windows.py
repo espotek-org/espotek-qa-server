@@ -318,8 +318,14 @@ class WindowsPlatform:
 
     def snapshot_out_cmd(self) -> str:
         # robocopy's exit codes below 8 all mean success (1: files copied, 2: extras removed...).
-        return (f"robocopy {ps_quote(self.abs_path('out'))} {ps_quote(self.abs_path('out-pull'))} /MIR /XF *.tmp "
-                "/NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Null; if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }; exit 0")
+        # /MIR keeps each file's modification time, so the listing changes when the app's file does.
+        pull = ps_quote(self.abs_path("out-pull"))
+        return (f"robocopy {ps_quote(self.abs_path('out'))} {pull} /MIR /XF *.tmp "
+                "/NFL /NDL /NJH /NJS /NP /R:3 /W:1 | Out-Null; if ($LASTEXITCODE -ge 8) { exit $LASTEXITCODE }; "
+                f"$root = (Get-Item {pull}).FullName; "
+                "Get-ChildItem -Recurse $root | Where-Object { -not $_.PSIsContainer } | ForEach-Object { "
+                "'{0} {1} {2}' -f $_.Length, $_.LastWriteTimeUtc.Ticks, "
+                "$_.FullName.Substring($root.Length + 1).Replace('\\', '/') }; exit 0")
 
     def _spec(self, *, cds: list[Path], usb: bool) -> VmSpec:
         # The NIC, disk and USB controller have drivers in Windows itself, so they work before

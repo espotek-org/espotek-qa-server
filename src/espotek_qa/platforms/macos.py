@@ -58,7 +58,9 @@ class MacPlatform:
         return f"test -f {shlex.quote(path)}"
 
     def snapshot_out_cmd(self) -> str:
-        return f"rsync -a --delete --exclude='*.tmp' ~/{STAGE}/out/ ~/{STAGE}/out-pull/"
+        # BSD find has no -printf; stat's %Fm is the modification time with its fraction.
+        return (f"rsync -a --delete --exclude='*.tmp' ~/{STAGE}/out/ ~/{STAGE}/out-pull/ && "
+                f"cd ~/{STAGE}/out-pull && find . -type f -exec stat -f '%z %Fm %N' {{}} +")
 
     def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None:
         raise NotImplementedError("macOS runs natively in the qamac account, which bootstrap.sh sets up; "

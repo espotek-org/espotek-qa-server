@@ -135,7 +135,8 @@ class LinuxPlatform:
         return f"test -f {shlex.quote(path)}"
 
     def snapshot_out_cmd(self) -> str:
-        return f"rsync -a --delete --exclude='*.tmp' ~/{STAGE}/out/ ~/{STAGE}/out-pull/"
+        return (f"rsync -a --delete --exclude='*.tmp' ~/{STAGE}/out/ ~/{STAGE}/out-pull/ && "
+                f"cd ~/{STAGE}/out-pull && find . -type f -printf '%s %T@ %P\\n'")
 
     def _spec(self, *, cds: list[Path], usb: bool) -> VmSpec:
         # UHCI: on Fusion's emulated xHCI the guest's xhci_hcd fell out of step with the

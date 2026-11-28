@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import time
 import traceback
@@ -223,6 +222,7 @@ class Run:
         with flock(self.cfg.board_lock, "board", on_wait=stop.check), platform.session(self.cfg, logs) as sess:
             screens = Screens(tdir / "vm-screens")  # timestamps count from the session being ready
             guest = sess.guest
+            output = OutputPull(guest, platform, tdir)
             app_started = False
             stopped_while = None
             try:
@@ -246,7 +246,7 @@ class Run:
                     (logs / "auto-qa.argv").write_text(json.dumps(argv) + "\n")
                     platform.start_auto_qa(guest, argv)
                     app_started = True
-                    outcome, exit_code, last_progress = self._watch(target, sess, screens, live)
+                    outcome, exit_code, last_progress = self._watch(target, sess, screens, live, output)
             except RunStopped:
                 stopped_while = live.phase
                 log(f"{target.id}: stopped on request while {stopped_while}")
@@ -262,7 +262,7 @@ class Run:
             have_progress = guest.run(platform.file_exists_cmd(platform.abs_path("out", "progress.log")),
                                       timeout=platform.command_timeout_s, check=False).returncode == 0
             if have_progress:
-                pull_output(guest, platform, tdir)
+                output.pull()
             have_report = (tdir / "auto-qa" / "report.json").exists()
 
         report = json.loads((tdir / "auto-qa" / "report.json").read_text()) if have_report else None
@@ -296,8 +296,8 @@ class Run:
     def auto_qa_timeout_s(self) -> float:
         return AUTO_QA_TIMEOUT_S * self.request.repeat
 
-    def _watch(self, target: Target, sess: Session, screens: "Screens",
-               live: LiveReport) -> tuple[str, int | None, str]:
+    def _watch(self, target: Target, sess: Session, screens: "Screens", live: LiveReport,
+               output: "OutputPull") -> tuple[str, int | None, str]:
         """Follow --auto-qa until it exits. Returns (outcome, exit code, last progress line), the
         outcome being "exited" (with its code), "never started", "stalled" or "timed out"."""
         platform = target.platform
@@ -327,7 +327,7 @@ class Run:
                     last_change = now
             if started and now - last_pull >= PULL_EVERY_S:
                 # Keep a copy outside the guest: if the VM dies, its disk goes with it.
-                pull_output(guest, platform, live.dir)
+                output.pull()
                 live.update(line=last_tail)
                 last_pull = now
             if now - last_screen >= SCREEN_EVERY_S:
@@ -395,20 +395,51 @@ def report_differences(request: RunRequest, report: dict) -> list[str]:
             for key, value in asked.items() if report[key] != value]
 
 
-def pull_output(guest, platform, tdir: Path) -> None:
-    """Copy the guest's --auto-qa output directory to <target>/auto-qa, replacing the last copy.
-    The app rewrites report.json through report.json.tmp and a rename after every test, so
-    an scp of the live directory fails whenever the .tmp it listed is gone a moment later
-    (three tries in a row lost that race and ended a Windows target on 2026-11-28). The
-    guest first copies the directory without its *.tmp files, and the host copies that."""
-    pulled = tdir / ".auto-qa-pull"
-    if pulled.exists():
-        shutil.rmtree(pulled)
-    guest.run(platform.snapshot_out_cmd(), timeout=platform.command_timeout_s)
-    guest.get(f"{platform.stage_dir()}/out-pull", pulled)
-    if (tdir / "auto-qa").exists():
-        shutil.rmtree(tdir / "auto-qa")
-    pulled.rename(tdir / "auto-qa")
+def parse_listing(text: str) -> dict[str, str]:
+    """What a platform's snapshot_out_cmd printed, as {path under out-pull: "size mtime"}."""
+    listed = {}
+    for line in text.replace("\r", "").splitlines():
+        if not line.strip():
+            continue
+        size, mtime, name = line.split(" ", 2)
+        name = name.removeprefix("./")
+        parts = name.split("/")
+        if not name or name.startswith("/") or "\\" in name or any(p in ("", ".", "..") for p in parts):
+            raise ValueError(f"the guest listed an output file with the path {name!r}")
+        listed[name] = f"{size} {mtime}"
+    return listed
+
+
+class OutputPull:
+    """Keeps <target>/auto-qa a copy of the guest's --auto-qa output directory, fetching at each
+    pull only the files that are new or have changed since the last one.
+
+    The app rewrites report.json through report.json.tmp and a rename after every test, so a
+    copy of the live directory fails whenever the .tmp it listed is gone a moment later (three
+    tries in a row lost that race and ended a Windows target on 2026-11-28). The guest first
+    copies the directory without its *.tmp files, and the host copies from that.
+
+    Until 2026-11-29 every pull copied the whole directory and swapped it for the last copy:
+    by the stream soaks, 150 to 250 files and up to 21 MB every 30 s. Each swap handed
+    Spotlight that many new files under the results directory, and it indexed them at about
+    190% of this two-core host's CPU for several seconds at a time, beside a VM that needs
+    most of the rest; the guest's USB stream lost frames in those moments (FINDINGS.md)."""
+
+    def __init__(self, guest, platform, tdir: Path):
+        self.guest, self.platform, self.dir = guest, platform, tdir / "auto-qa"
+        self.have: dict[str, str] = {}
+
+    def pull(self) -> None:
+        listed = parse_listing(self.guest.run(self.platform.snapshot_out_cmd(),
+                                              timeout=self.platform.command_timeout_s).stdout)
+        # report.json last: it names the other files, so they are there when it is.
+        changed = sorted((name for name, stamp in listed.items() if self.have.get(name) != stamp),
+                         key=lambda name: (name == "report.json", name))
+        if changed:
+            self.guest.get_files(f"{self.platform.stage_dir()}/out-pull", changed, self.dir)
+        for name in self.have.keys() - listed.keys():
+            (self.dir / name).unlink()
+        self.have = listed
 
 
 def counts_of(tests: list[dict]) -> dict:

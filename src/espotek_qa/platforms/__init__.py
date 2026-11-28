@@ -51,7 +51,10 @@ class Platform(Protocol):
 
     def snapshot_out_cmd(self) -> str:
         """Shell command that makes <stage>/out-pull a copy of <stage>/out without the *.tmp
-        files --auto-qa is still writing, for the host to copy while nothing changes it."""
+        files --auto-qa is still writing, for the host to copy while nothing changes it, and
+        prints one line for every file in the copy: its size, its modification time (any
+        token that changes when the file does) and its path under out-pull, with forward
+        slashes. The host fetches only the files whose line has changed (runner.OutputPull)."""
         ...
 
     def start_auto_qa(self, guest: Guest, argv: list[str]) -> None:
