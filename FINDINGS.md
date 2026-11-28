@@ -993,3 +993,30 @@ KB4490628.
   (0xC0000005) in the firmware round trip after the DFU bootloader never
   appeared ("no device present"); windows10 104 passed, one sawtooth fail.
   Linux builds now report their commit; Windows builds still report null.
+
+## The 831 Hz battery on every target (2026-11-28)
+
+- espotek-org/labrador `qa/autoqa-831hz` (f407a2b, dba7a80, on
+  `qa/linux-i386-fixes`) gives every waveform test an 831 Hz version beside
+  its 2 kHz one (CLAUDE.md, the hard constraint): 28 tests. Run
+  20261128-051028-dba7a80 ran them on all eight targets with images.
+- At 831 Hz: 28 of 28 passed on linux-deb, linux-appimage, linux-deb-i386,
+  linux-appimage-i386, windows10, windows10-x86 and windows11. On macOS 25
+  passed, 2 were skipped (the iso1 and iso6 measures; librador runs bulk only
+  on macOS) and `hw.trigger.ch2_rising_square_831hz` failed: no trigger within
+  10 s (librador_capture_around_trigger returned -5), while its 2 kHz version
+  passed in the same run and the earlier one. The one test the frame-aligned
+  frequency had kept green.
+- On macOS behind the hub, the bulk stream gets about one bad-checksum frame
+  a second (160 in the first 140 s). Those are detected, and measure() takes
+  another window, so the 2 kHz passes there aren't hiding them.
+
+## VMware Tools on Windows 7 needs the Universal C Runtime (2026-11-28)
+
+- With KB4490628 and KB4474419 in place, VMware Tools 12.4.5's install still
+  rolled back (exit 1603): Error 1920, VGAuthService failed to start, after
+  the service manager's 30 s timeouts (error 1053). The Universal C Runtime
+  wasn't installed. KB2999226, the usual answer, is no longer in the Update
+  Catalog for Windows 7; KB3118401 (which replaced it) installed with DISM,
+  and then the Tools install succeeded (exit 3010). The build now adds it
+  after the SHA-2 updates.
