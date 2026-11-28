@@ -28,7 +28,9 @@ def make_public(path: Path) -> None:
 def powershell_command(script: str) -> str:
     """A command line that runs a PowerShell script in a Windows guest, whatever sshd's default
     shell is. -EncodedCommand (base64 of UTF-16LE) needs no quoting through cmd.exe, and
-    -InputFormat None stops PowerShell 2.0 (Windows 7) waiting for stdin to close."""
+    -InputFormat None stops PowerShell 2.0 (Windows 7) waiting for stdin to close. Progress
+    records are off: with its output redirected, PowerShell 5 writes them to stderr as CLIXML."""
+    script = "$ProgressPreference = 'SilentlyContinue'\n" + script
     encoded = base64.b64encode(script.encode("utf-16-le")).decode()
     return ("powershell -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass "
             f"-EncodedCommand {encoded}")

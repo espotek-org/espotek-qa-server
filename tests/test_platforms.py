@@ -70,7 +70,7 @@ def test_windows_commands_reach_powershell_through_any_default_shell():
     argv = Guest("w", "10.0.0.1", powershell=True).ssh_argv("Get-Content 'C:\\a b\\x' | Select-Object -Last 1")
     words = argv[-1].split()
     assert words[:4] == ["powershell", "-NoProfile", "-NonInteractive", "-InputFormat"] and words[4] == "None"
-    assert base64.b64decode(words[-1]).decode("utf-16-le") == "Get-Content 'C:\\a b\\x' | Select-Object -Last 1"
+    assert base64.b64decode(words[-1]).decode("utf-16-le").split("\n", 1)[1] == "Get-Content 'C:\\a b\\x' | Select-Object -Last 1"
     # nothing for cmd.exe to interpret
     assert not set(argv[-1]) & set('"&|<>^%')
     assert Guest("l", "10.0.0.2").ssh_argv("echo ok")[-1] == "echo ok"
