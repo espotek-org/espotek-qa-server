@@ -231,6 +231,16 @@ def test_a_stop_while_the_app_runs_stops_it_cleanly(home: Path, monkeypatch):
     assert first["progress"] == report["progress"]
 
 
+def test_a_stop_during_the_only_target_ends_the_run_as_stopped(home: Path, monkeypatch):
+    events: list = []
+    run = make_run(home, events, monkeypatch, on_poll=lambda n: n == 3 and sigterm())
+    run.targets = run.targets[:1]
+    run.summary["targets"] = run.summary["targets"][:1]
+    run.execute()
+    assert (run.summary["status"], run.summary["result"]) == ("done", "stopped")
+    assert [t["result"] for t in run.summary["targets"]] == ["stopped"]
+
+
 def test_a_stop_while_waiting_for_the_board_stops_before_the_session(home: Path, monkeypatch):
     events: list = []
     run = make_run(home, events, monkeypatch, on_poll=lambda n: None)

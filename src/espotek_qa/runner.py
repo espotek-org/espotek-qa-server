@@ -137,6 +137,9 @@ class Run:
                 result, message = self._run_target(target)  # keeps the entry's counts and progress current
                 entry.update(status="done", result=result, message=message, finished_at=now_iso())
                 self.save()
+            # A stop during the last target leaves no target to stop before, and still ends the
+            # run as stopped (the first real stop, of a one-target run, was recorded as a fail).
+            stop.check()
         except RunStopped:
             for entry in self.summary["targets"]:
                 if entry["status"] != "done":
