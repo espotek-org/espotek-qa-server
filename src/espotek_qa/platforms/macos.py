@@ -38,7 +38,8 @@ RESET = (
 class MacPlatform:
     name = "macos"
     command_timeout_s = 60.0
-    has_image = False  # a golden VM image built by `qa vm build`
+    has_image = False  # runs natively in the qamac account
+    powershell = False
     boot_timeout_s = 30.0
 
     def guest(self) -> Guest:

@@ -41,7 +41,7 @@ def vm_session(cfg: Config, platform, logs: Path) -> Iterator[Session]:
         (vm.vmdir / "serial.log").unlink(missing_ok=True)
         try:
             vm.start()
-            guest = Guest(platform.name, vm.wait_ip(platform.boot_timeout_s))
+            guest = Guest(platform.name, vm.wait_ip(platform.boot_timeout_s), powershell=platform.powershell)
             guest.wait_ssh(platform.boot_timeout_s, alive=vm.running)
             yield Session(guest=guest, alive=vm.running, screendump=vm.screendump)
         finally:

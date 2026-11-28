@@ -25,6 +25,7 @@ class Installed:
 class Platform(Protocol):
     name: str
     has_image: bool  # True: a golden VM image; False: runs natively on the host
+    powershell: bool  # guest commands are PowerShell (Windows), not sh
     boot_timeout_s: float
     command_timeout_s: float  # for quick guest commands
 

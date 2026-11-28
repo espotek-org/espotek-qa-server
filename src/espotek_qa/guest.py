@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 import subprocess
 import time
@@ -24,12 +25,25 @@ def make_public(path: Path) -> None:
         path.chmod(0o644)
 
 
+def powershell_command(script: str) -> str:
+    """A command line that runs a PowerShell script in a Windows guest, whatever sshd's default
+    shell is. -EncodedCommand (base64 of UTF-16LE) needs no quoting through cmd.exe, and
+    -InputFormat None stops PowerShell 2.0 (Windows 7) waiting for stdin to close."""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
+    return ("powershell -NoProfile -NonInteractive -InputFormat None -ExecutionPolicy Bypass "
+            f"-EncodedCommand {encoded}")
+
+
 @dataclass(frozen=True)
 class Guest:
     name: str
     host: str
     port: int = 22
     user: str = "qa"
+    # Windows guests take PowerShell, which the host starts explicitly (powershell_command):
+    # sshd's default shell there is cmd.exe, because with Windows 7's PowerShell 2.0 as the
+    # default shell sshd's SFTP subsystem and legacy scp both hung (FINDINGS.md).
+    powershell: bool = False
 
     def _opts(self) -> list[str]:
         return [
@@ -49,6 +63,8 @@ class Guest:
         ]
 
     def ssh_argv(self, command: str) -> list[str]:
+        if self.powershell:
+            command = powershell_command(command)
         return ["ssh", *self._opts(), "-p", str(self.port), f"{self.user}@{self.host}", command]
 
     def interactive_argv(self) -> list[str]:
@@ -56,7 +72,9 @@ class Guest:
 
     def run(self, command: str, *, timeout: float, check: bool = True, log_to: Path | None = None) -> subprocess.CompletedProcess:
         """Run a command in the guest. Output goes to log_to when given (and is returned)."""
-        proc = subprocess.run(self.ssh_argv(command), capture_output=True, text=True, timeout=timeout)
+        # No command reads stdin, and PowerShell 2.0 waits for it to close before exiting.
+        proc = subprocess.run(self.ssh_argv(command), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=timeout)
         if log_to is not None:
             with log_to.open("a") as f:
                 f.write(f"$ {command}\n{proc.stdout}{proc.stderr}[exit {proc.returncode}]\n")
@@ -88,7 +106,8 @@ class Guest:
         """Whether sshd in the guest answers. A guest that is up but too busy to finish the
         handshake shows up as a hang rather than a refusal, which counts as no."""
         try:
-            proc = subprocess.run(self.ssh_argv("echo ok"), capture_output=True, text=True, timeout=30)
+            proc = subprocess.run(self.ssh_argv("echo ok"), stdin=subprocess.DEVNULL, capture_output=True,
+                                  text=True, timeout=30)
         except subprocess.TimeoutExpired:
             return False
         return proc.returncode == 0 and "ok" in proc.stdout

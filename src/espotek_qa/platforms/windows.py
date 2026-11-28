@@ -238,6 +238,7 @@ def display_adapters(guest: Guest) -> str:
 class WindowsPlatform:
     command_timeout_s = SLOW
     has_image = True  # a golden VM image built by `qa vm build`
+    powershell = True
     boot_timeout_s = 600.0
 
     def __init__(self, version: WindowsVersion):
@@ -454,7 +455,7 @@ class WindowsPlatform:
                 last_probe = elapsed
                 ip = vm.ip_or_none()
                 if ip is not None:
-                    g = Guest(self.name, ip)
+                    g = Guest(self.name, ip, powershell=True)
                     if g.responds():
                         log(f"{self.name}: ssh up at {ip} after {elapsed / 60:.0f} min")
                         return g

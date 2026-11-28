@@ -115,6 +115,7 @@ def _seed_iso(image: LinuxImage, dest: Path) -> None:
 class LinuxPlatform:
     command_timeout_s = 60.0
     has_image = True  # a golden VM image built by `qa vm build`
+    powershell = False
     boot_timeout_s = 300.0
 
     def __init__(self, image: LinuxImage):
