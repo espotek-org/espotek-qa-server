@@ -489,8 +489,7 @@ on every page of a results tree with a finished, a running and a stopped run
 and a queue), the run request from the command line to the app's arguments,
 the report merge and its live progress, stopping a run with real SIGTERMs
 through a stand-in platform, the spool's strict reading, the dispatcher's
-queue against a stand-in `qa run`, closing abandoned runs, the one-time
-results migration and the cache pruning. End-to-end behaviour is only proven by a real run on
+queue against a stand-in `qa run`, closing abandoned runs and the cache pruning. End-to-end behaviour is only proven by a real run on
 the tester, and the live site by `uv run scripts/check_site.py
 https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
 

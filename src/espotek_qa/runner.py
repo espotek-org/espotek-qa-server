@@ -93,7 +93,7 @@ class Run:
             "started_at": now_iso(),
             "finished_at": None,
             "release": release.to_json(),
-            # null only in runs recorded before requests existed (scripts/migrate_results_20261128.py)
+            # null only in runs recorded before requests existed (28 Nov 2026)
             "request": request.to_json(),
             "targets": [
                 # progress stays null for a target that never starts
