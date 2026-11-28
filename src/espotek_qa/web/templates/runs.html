@@ -1,22 +1,89 @@
 {% extends "base.html" %}
 {% from "_macros.html" import progress_text, progress_bar, result_pill %}
-{% block head %}{% if running %}<meta http-equiv="refresh" content="15">{% endif %}{% endblock %}
+{# No automatic refresh here: it would throw away a half-filled form. The run and target pages refresh. #}
 {% block body %}
+{% if notice %}<p class="notice ok">{{ notice }} <a href="/#queue">Reload</a></p>{% endif %}
+{% if error %}<p class="notice bad">{{ error }}</p>{% endif %}
+
 <h2 style="margin-top: 0;">Running now</h2>
 <div class="panel">
-  {% for r in running %}
+  {% for r in status.running %}
   <div class="box">
     <a class="mono" href="/runs/{{ r.run_id }}">{{ r.run_id }}</a>: <span class="mono">{{ r.tag }}</span> @ <span class="mono">{{ r.commit[:7] }}</span>{% if r.full_suite is sameas false %}, partial run: {{ r.suite }}{% endif %}
     {% for t in r.targets if t.status == 'running' %}
     <div><a href="/runs/{{ r.run_id }}/{{ t.id }}">{{ t.id }}</a>{% if t.progress %}: {{ progress_text(t.progress) }}, {{ t.progress.phase }}{% endif %}</div>
     {% if t.progress %}{{ progress_bar(t.progress) }}{% if t.progress.line %}<p class="msg">{{ t.progress.line }}</p>{% endif %}{% endif %}
     {% endfor %}
-    <p class="hint">{{ r.targets | selectattr('status', 'equalto', 'done') | list | length }} of {{ r.targets | length }} targets done.</p>
+    <p class="hint">{{ r.targets | selectattr('status', 'equalto', 'done') | list | length }} of {{ r.targets | length }} targets done. The run's page has a stop control.</p>
   </div>
   {% else %}
   <div class="box muted">Nothing is running.</div>
   {% endfor %}
 </div>
+
+{% set queue = status.queue %}
+{% set active = queue['items'] | selectattr('status', 'in', ['queued', 'running']) | list %}
+{% set finished = queue['items'] | rejectattr('status', 'in', ['queued', 'running']) | list %}
+<h2 id="queue">Queue</h2>
+<div class="panel">
+  {% for c in status.pending %}
+  <div class="box"><span class="pill pending">sent</span> {% if c.action == 'queue' %}<span class="mono">{{ c.id }}</span>: {{ c.request | describe }}{% elif c.action == 'cancel' %}cancel <span class="mono">{{ c.id }}</span>{% elif c.action == 'stop' %}stop run <span class="mono">{{ c.run_id }}</span>{% else %}a request file the tester will refuse: {{ c.reason }}{% endif %}
+    <div class="hint">The tester hasn't read this yet.</div></div>
+  {% endfor %}
+  {% for i in active %}
+  <div class="box">
+    <span class="pill {{ i.status }}">{{ i.status }}</span> <span class="mono">{{ i.id }}</span>: {{ i.request | describe }}
+    <div class="hint">{{ i.request | source_label }}, {{ i.request.targets | join(', ') if i.request.targets else 'every target the tester enables' }}. Queued {{ i.queued_at.replace('T', ' ') }}{% if i.started_at %}, started {{ i.started_at.replace('T', ' ') }}{% endif %}.</div>
+    <form class="inline" method="post" action="/queue/{{ i.id }}/cancel"><button type="submit">{{ 'Cancel' if i.status == 'queued' else 'Cancel and stop its run' }}</button></form>
+  </div>
+  {% endfor %}
+  {% if not active and not status.pending %}<div class="box muted">Nothing is waiting.</div>{% endif %}
+</div>
+{% if finished or queue.actions %}
+<details style="margin-top: 10px;"><summary>What the queue did lately</summary>
+<div class="panel scroll" style="margin-top: 8px;"><table>
+  <tr><th>Request</th><th>Outcome</th><th>Notes</th></tr>
+  {% for i in finished | reverse %}
+  <tr><td><span class="mono">{{ i.id }}</span><div class="hint">{{ i.request | describe }}</div></td>
+      <td><span class="pill {{ i.result if i.status == 'done' else i.status }}">{{ i.result if i.status == 'done' else i.status }}</span>
+        {% if i.run_id %}<div><a class="mono" href="/runs/{{ i.run_id }}">{{ i.run_id }}</a></div>{% endif %}</td>
+      <td class="msg">{{ i.message }}</td></tr>
+  {% endfor %}
+  {% for a in queue.actions | reverse %}
+  <tr><td>{{ a.action }} <span class="mono">{{ a.subject }}</span><div class="hint">{{ a.at.replace('T', ' ') }}</div></td>
+      <td><span class="pill {{ 'pass' if a.status == 'done' else 'rejected' }}">{{ a.status }}</span></td>
+      <td class="msg">{{ a.message }}</td></tr>
+  {% endfor %}
+</table></div>
+</details>
+{% endif %}
+
+<details id="queue-form" style="margin-top: 16px;" {% if error %}open{% endif %}>
+<summary><b>Queue a run</b></summary>
+<form class="panel box" method="post" action="/queue" style="margin-top: 8px;">
+  <p class="hint" style="margin-top: 0;">Anyone can queue, cancel and stop runs here. At most {{ queue.max_queued }} requests can wait at once, and a request identical to one already waiting is refused. Runs take turns with the release poll, one at a time.</p>
+  <label>Build</label>
+  <label class="check"><input type="radio" name="source" value="release" {% if form.source == 'release' %}checked{% endif %}> the published release</label>
+  <label class="check"><input type="radio" name="source" value="qa-release" {% if form.source == 'qa-release' %}checked{% endif %}> a QA release branch</label>
+  <input type="text" name="branch" value="{{ form.branch }}" placeholder="qa/<name>" aria-label="QA release branch" autocomplete="off">
+  <p class="hint">A branch pushed to espotek-org/labrador as qa/&lt;name&gt; is built and signed by its QA Release workflow; the newest successful build is tested.</p>
+  <label>Targets</label>
+  {% for t in targets %}<label class="check"><input type="checkbox" name="targets" value="{{ t }}" {% if t in form.getlist('targets') %}checked{% endif %}> {{ t }}</label>{% endfor %}
+  <p class="hint">With none ticked, every target the tester enables is tested.</p>
+  <label for="level">Level</label>
+  <select id="level" name="level">{% for l in levels %}<option value="{{ l }}" {% if form.level == l %}selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+  <p class="hint">quick takes a few minutes and covers the 831 Hz battery; standard is the release suite; thorough runs the long soaks.</p>
+  <label for="tests">Tests</label>
+  <input type="text" id="tests" name="tests" value="{{ form.tests }}" placeholder="every test of the level" list="known-tests" autocomplete="off">
+  <datalist id="known-tests">{% for t in known_ids %}<option value="{{ t }}">{% endfor %}</datalist>
+  <p class="hint">Comma-separated test ids, dotted prefixes or globs, for example <code>hw.gain</code> (every gain test), <code>*_831hz</code> (the 831 Hz battery) or <code>hw.board.present,hw.transport.iso6</code>. The tests they need first are added for you.</p>
+  {% if known_ids %}<details><summary class="hint">Test ids in the newest full run ({{ known_ids | length }})</summary><p class="mono" style="font-size: .8rem;">{{ known_ids | join(', ') }}</p></details>{% endif %}
+  <label for="repeat">Repeat</label>
+  <input type="number" id="repeat" name="repeat" value="{{ form.repeat }}" min="1" max="{{ max_repeat }}">
+  <p class="hint">Runs the selected tests this many times in one session, to see how often a flaky test fails.</p>
+  <p><button type="submit">Queue the run</button></p>
+</form>
+</details>
 
 <h1 style="margin-top: 28px;">Runs</h1>
 <p class="muted">Each run installs one release in fresh environments with a real Labrador attached, then runs the installed app's own <code>--auto-qa</code>. The newest run is first.</p>

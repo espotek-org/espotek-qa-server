@@ -101,9 +101,9 @@ step "Directories under $QA_HOME"
 sudo mkdir -p "$QA_HOME"
 sudo chown "$ADMIN_USER":staff "$QA_HOME"
 chmod 755 "$QA_HOME"
-mkdir -p "$QA_HOME"/{app,python,results,state,logs,cache,work}
+mkdir -p "$QA_HOME"/{app,python,results,state,logs,cache,work,requests}
 mkdir -p -m 700 "$QA_HOME"/{secrets,ssh,vms}
-chmod 755 "$QA_HOME"/{app,python,results,state,logs,cache,work}
+chmod 755 "$QA_HOME"/{app,python,results,state,logs,cache,work,requests}
 touch /Users/Shared/labrador-board.lock
 chmod 666 /Users/Shared/labrador-board.lock
 
@@ -151,6 +151,15 @@ WEB_HOME=$(dscl . -read "/Users/$WEB_USER" NFSHomeDirectory | awk '{print $2}')
 sudo mkdir -p "$WEB_HOME/.cloudflared" "$WEB_HOME/Library/Logs"
 sudo chown -R "$WEB_USER":staff "$WEB_HOME/.cloudflared" "$WEB_HOME/Library"
 sudo chmod 700 "$WEB_HOME/.cloudflared"
+
+step "Spool $QA_HOME/requests: '$WEB_USER' may add request files, which only qa dispatch acts on"
+# An ACL for that one account rather than a group-writable directory: $MAC_USER, which runs the
+# app under test, is in the same group. add_file creates a file and delete_child lets the site
+# rename its temporary file into place; no add_subdirectory, so nothing but files can appear.
+# chmod -N first, so that rerunning this leaves exactly one entry.
+chmod -N "$QA_HOME/requests"
+chmod +a "$WEB_USER allow list,search,add_file,delete_child,readattr,readextattr,readsecurity" "$QA_HOME/requests"
+ls -led "$QA_HOME/requests"
 
 step "Cloudflare tunnel for $HOSTNAME_PUBLIC"
 if [ -n "$TUNNEL_CREDS" ]; then
@@ -281,6 +290,7 @@ install_daemon com.espotek.qa.web <<EOF
     <string>$QA_HOME/app/.venv/bin/qa</string><string>web</string>
     <string>--results-dir</string><string>$QA_HOME/results</string>
     <string>--port</string><string>$WEB_PORT</string>
+    <string>--spool-dir</string><string>$QA_HOME/requests</string>
   </array>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>$WEB_HOME</string></dict>
   <key>RunAtLoad</key><true/>
@@ -320,6 +330,27 @@ install_daemon com.espotek.qa.poll <<EOF
   <key>StartInterval</key><integer>900</integer>
   <key>StandardOutPath</key><string>$QA_HOME/logs/poll.log</string>
   <key>StandardErrorPath</key><string>$QA_HOME/logs/poll.log</string>
+</dict></plist>
+EOF
+
+# Starts whenever the spool has a file in it and at boot (so a queue left by a reboot carries on),
+# and again if it crashes; it exits by itself once the spool and the queue are empty.
+install_daemon com.espotek.qa.dispatch <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.espotek.qa.dispatch</string>
+  <key>UserName</key><string>$ADMIN_USER</string>
+  <key>ProgramArguments</key><array><string>/usr/local/bin/qa</string><string>dispatch</string></array>
+  <key>EnvironmentVariables</key><dict>
+    <key>HOME</key><string>$HOME</string>
+    <key>PATH</key><string>/usr/local/bin:/opt/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>QueueDirectories</key><array><string>$QA_HOME/requests</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+  <key>StandardOutPath</key><string>$QA_HOME/logs/dispatch.log</string>
+  <key>StandardErrorPath</key><string>$QA_HOME/logs/dispatch.log</string>
 </dict></plist>
 EOF
 

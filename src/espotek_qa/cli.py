@@ -10,10 +10,7 @@ import sys
 from pathlib import Path
 
 from .config import PATHS, load_config, log
-
-# `qa run` and `qa poll` exit with this when a stop request (SIGTERM) stopped them, as a shell
-# reports a process that SIGTERM ended.
-EXIT_STOPPED = 128 + 15
+from .stop import EXIT_STOPPED
 
 
 def add_request_options(p: argparse.ArgumentParser) -> None:
@@ -51,13 +48,29 @@ def request_from_args(p: argparse.ArgumentParser, args: argparse.Namespace, orig
         p.error(str(e))
 
 
+def request_from_json_arg(p: argparse.ArgumentParser, args: argparse.Namespace):
+    """The RunRequest `qa dispatch` passes its child as JSON, which replaces the other options."""
+    from .request import RunRequest
+
+    if (args.tag, args.qa_release, args.targets, args.tests, args.level, args.repeat) != (
+            None, None, None, None, "standard", 1):
+        p.error("--request-json takes the whole request; give no other request options with it")
+    try:
+        return RunRequest.from_json(json.loads(args.request_json))
+    except ValueError as e:  # json.JSONDecodeError is a ValueError
+        p.error(f"--request-json: {e}")
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     """Exits 0 if the run passed, 1 if it didn't, EXIT_STOPPED if it was stopped. Prints the
     run's directory, unless it was stopped before it started (nothing is recorded then)."""
     from . import stop
     from .runner import run_release
 
-    request = request_from_args(args.parser, args, "cli")
+    if args.request_json is not None:
+        request = request_from_json_arg(args.parser, args)
+    else:
+        request = request_from_args(args.parser, args, "cli")
     stop.install()
     try:
         run = run_release(load_config(), request)
@@ -104,6 +117,70 @@ def cmd_poll(args: argparse.Namespace) -> int:
     PATHS.state.mkdir(parents=True, exist_ok=True)
     write_json(state_file, {"fingerprint": run.release.fingerprint, "commit": run.release.commit, "run_id": run.id,
                             "result": run.summary["result"]})
+    return 0
+
+
+def cmd_dispatch(args: argparse.Namespace) -> int:
+    """Act on the spool until there is nothing left to do (launchd runs this)."""
+    from .dispatch import Dispatcher
+
+    return Dispatcher(PATHS).run()
+
+
+def cmd_queue_add(args: argparse.Namespace) -> int:
+    from . import spool
+
+    request = request_from_args(args.parser, args, "web")  # everything in the queue has origin web
+    item_id = spool.new_id()
+    spool.write(PATHS.requests, spool.Queue(item_id, request))
+    print(item_id)
+    log(f"sent {item_id} ({request.describe()}) to the dispatcher; `qa queue list` shows whether it was queued")
+    return 0
+
+
+def cmd_queue_list(args: argparse.Namespace) -> int:
+    from . import spool
+    from .request import RunRequest
+
+    for entry in spool.pending_json(PATHS.requests):
+        print(f"(not read yet) {json.dumps(entry)}")
+    if not PATHS.queue_view.exists():  # no dispatcher has run yet
+        print("the queue is empty")
+        return 0
+    view = json.loads(PATHS.queue_view.read_text())
+    for item in view["items"]:
+        what = RunRequest.from_json(item["request"]).describe()
+        run = f" run {item['run_id']} {item['result']}" if item["run_id"] else ""
+        note = f": {item['message']}" if item["message"] else ""
+        print(f"{item['id']}  {item['status']:<9}  {what}{run}{note}")
+    for a in view["actions"]:
+        print(f"{a['at']}  {a['action']} {a['subject']}: {a['status']}, {a['message']}")
+    return 0
+
+
+def cmd_queue_cancel(args: argparse.Namespace) -> int:
+    from . import spool
+
+    if not spool.ID.fullmatch(args.id):
+        args.parser.error(f"{args.id!r} is not a request id; `qa queue list` shows them")
+    spool.write(PATHS.requests, spool.Cancel(args.id))
+    log(f"sent the cancel of {args.id} to the dispatcher")
+    return 0
+
+
+def cmd_stop(args: argparse.Namespace) -> int:
+    from . import spool
+
+    run_id = args.run_id
+    if run_id is None:
+        if not PATHS.running.exists():
+            log("no run is in progress")
+            return 1
+        run_id = json.loads(PATHS.running.read_text())["run_id"]
+    if not spool.RUN_ID.fullmatch(run_id):
+        args.parser.error(f"{run_id!r} is not a run id")
+    spool.write(PATHS.requests, spool.Stop(run_id))
+    log(f"sent a stop of run {run_id} to the dispatcher; `qa queue list` shows what it did")
     return 0
 
 
@@ -161,7 +238,7 @@ def cmd_platforms(args: argparse.Namespace) -> int:
 def cmd_web(args: argparse.Namespace) -> int:
     from .web.app import serve
 
-    serve(Path(args.results_dir), args.port)
+    serve(Path(args.results_dir), Path(args.spool_dir), args.port)
     return 0
 
 
@@ -171,7 +248,27 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("run", help="test a release now")
     add_request_options(p)
+    p.add_argument("--request-json", metavar="JSON",
+                   help="the whole request as RunRequest JSON instead of the options above (qa dispatch uses this)")
     p.set_defaults(fn=cmd_run, parser=p)
+
+    p = sub.add_parser("dispatch", help="act on queued, cancel and stop requests (launchd runs this)")
+    p.set_defaults(fn=cmd_dispatch)
+
+    queue = sub.add_parser("queue", help="the run queue the results site shares").add_subparsers(
+        dest="queuecmd", required=True)
+    p = queue.add_parser("add", help="queue a run (the same options as qa run)")
+    add_request_options(p)
+    p.set_defaults(fn=cmd_queue_add, parser=p)
+    p = queue.add_parser("list", help="what is queued and running, and what the dispatcher did lately")
+    p.set_defaults(fn=cmd_queue_list)
+    p = queue.add_parser("cancel", help="cancel a queued request, or stop the run it started")
+    p.add_argument("id")
+    p.set_defaults(fn=cmd_queue_cancel, parser=p)
+
+    p = sub.add_parser("stop", help="stop a run cleanly, whoever started it")
+    p.add_argument("run_id", nargs="?", help="default: the run in progress")
+    p.set_defaults(fn=cmd_stop, parser=p)
 
     p = sub.add_parser("poll", help="test the release if it changed since the last run")
     p.set_defaults(fn=cmd_poll)
@@ -195,6 +292,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("web", help="serve the results site (runs as the qaweb account)")
     p.add_argument("--results-dir", required=True)
+    p.add_argument("--spool-dir", required=True, help="where the site drops queue, cancel and stop requests")
     p.add_argument("--port", type=int, required=True, help="listens on 127.0.0.1 only; cloudflared fronts it")
     p.set_defaults(fn=cmd_web)
     return ap

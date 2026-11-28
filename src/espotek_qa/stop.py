@@ -19,6 +19,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 
+# `qa run` and `qa poll` exit with this when a stop request stopped them, as a shell reports
+# a process that SIGTERM ended.
+EXIT_STOPPED = 128 + signal.SIGTERM
+
+
 class RunStopped(BaseException):
     """The run was asked to stop. A BaseException, like KeyboardInterrupt, so that the
     runner's `except Exception` (one target broke, carry on with the next) doesn't take a

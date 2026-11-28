@@ -1,0 +1,201 @@
+"""Queueing, cancelling and stopping runs from the results site. The site only writes spool
+files; these tests read back what it wrote."""
+
+from pathlib import Path
+
+import pytest
+from results_tree import QUEUED, RUNNING, STOPPED, build
+
+from espotek_qa import spool
+from espotek_qa.request import RunRequest, Source
+from espotek_qa.web.app import create_app
+
+FORM = {"source": "release", "branch": "", "level": "quick", "tests": "hw.gain, *_831hz", "repeat": "5",
+        "targets": ["windows11", "macos"]}
+
+
+@pytest.fixture
+def results(tmp_path: Path) -> Path:
+    return build(tmp_path / "results")
+
+
+@pytest.fixture
+def spool_dir(results: Path) -> Path:
+    return results.parent / "requests"
+
+
+@pytest.fixture
+def client(results: Path, spool_dir: Path):
+    return create_app(results, spool_dir).test_client()
+
+
+def sent(spool_dir: Path) -> list:
+    return [c for c in spool.pending(spool_dir) if c != spool.Cancel("0" * 15 + "8")]  # the tree's own
+
+
+def test_the_home_page_shows_the_queue_and_the_form(client):
+    page = client.get("/").get_data(as_text=True)
+    assert f'action="/queue/{QUEUED}/cancel"' in page and "Cancel and stop its run" in page
+    assert "The tester hasn't read this yet." in page  # the pending cancel
+    assert "an identical request (0000000000000001) is already waiting in the queue" in page
+    assert f'<a class="mono" href="/runs/{STOPPED}">' in page
+    assert "the request file was refused: not JSON" in page
+    assert '<input type="checkbox" name="targets" value="windows7-x86"' in page
+    assert "At most 10 requests can wait at once" in page
+    # suggestions from the newest full run that finished, without the server's own checks
+    assert '<option value="hw.trigger.ch1_rising">' in page and "install.files" not in page
+
+
+def test_queueing_a_run_writes_one_request_and_redirects(client, spool_dir: Path):
+    resp = client.post("/queue", data=FORM)
+    assert resp.status_code == 303
+    item_id = resp.headers["Location"].removeprefix("/?queued=").removesuffix("#queue")
+    assert spool.ID.fullmatch(item_id)
+    assert sent(spool_dir) == [spool.Queue(item_id, RunRequest(
+        Source("release", None), targets=("windows11", "macos"), level="quick", tests=("hw.gain", "*_831hz"),
+        repeat=5, origin="web"))]
+    page = client.get(resp.headers["Location"]).get_data(as_text=True)
+    assert f"Request {item_id} was sent." in page
+
+
+def test_a_qa_release_branch_and_no_targets(client, spool_dir: Path):
+    assert client.post("/queue", data=FORM | {"source": "qa-release", "branch": " qa/pr470 ", "targets": [],
+                                              "tests": "", "repeat": "1", "level": "standard"}).status_code == 303
+    [cmd] = sent(spool_dir)
+    assert cmd.request == RunRequest(Source("qa-release", "qa/pr470"), origin="web")
+
+
+@pytest.mark.parametrize("fields, message", [
+    ({"tests": "hw.gain;reboot"}, "test item &#39;hw.gain;reboot&#39; is not an id"),
+    ({"source": "qa-release", "branch": "unified-app"}, "is not of the form qa/&lt;name&gt;"),
+    ({"source": "branch"}, "choose the published release or a QA release branch"),
+    ({"repeat": "lots"}, "repeat must be a whole number from 1 to 200, got &#39;lots&#39;"),
+    ({"repeat": "201"}, "repeat must be a whole number from 1 to 200"),
+    ({"level": "extreme"}, "level &#39;extreme&#39; is not one of"),
+    ({"targets": ["windows12"]}, "unknown targets"),
+])
+def test_a_bad_request_gets_a_specific_message_and_writes_nothing(client, spool_dir: Path, fields, message):
+    resp = client.post("/queue", data=FORM | fields)
+    page = resp.get_data(as_text=True)
+    assert resp.status_code == 400 and message in page
+    assert "<details id=\"queue-form\" style=\"margin-top: 16px;\" open>" in page  # the form stays open, filled in
+    assert sent(spool_dir) == []
+
+
+def test_an_identical_request_is_refused(client, spool_dir: Path):
+    # the tree's queued request: the published release, quick level, *_831hz
+    resp = client.post("/queue", data=FORM | {"tests": "*_831hz", "repeat": "1", "targets": []})
+    assert resp.status_code == 409
+    assert f"Not queued: an identical request ({QUEUED}) is already waiting in the queue." in resp.get_data(
+        as_text=True)
+    assert client.post("/queue", data=FORM).status_code == 303
+    assert client.post("/queue", data=FORM).status_code == 409  # identical to the one still in the spool
+
+
+def test_an_eleventh_request_is_refused(client, spool_dir: Path):
+    for i in range(2, 11):  # the tree has one waiting already
+        assert client.post("/queue", data=FORM | {"repeat": str(i)}).status_code == 303
+    resp = client.post("/queue", data=FORM | {"repeat": "11"})
+    assert resp.status_code == 409
+    assert "the queue already holds 10 waiting requests, the most it takes" in resp.get_data(as_text=True)
+    assert len(sent(spool_dir)) == 9
+
+
+def test_a_post_from_another_site_is_refused(client, spool_dir: Path):
+    assert client.post("/queue", data=FORM, headers={"Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/queue", data=FORM, headers={"Origin": "null"}).status_code == 403
+    assert client.post(f"/runs/{RUNNING}/stop", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert sent(spool_dir) == []
+    assert client.post("/queue", data=FORM, headers={"Origin": "http://localhost"}).status_code == 303
+
+
+def test_cancel(client, spool_dir: Path):
+    resp = client.post(f"/queue/{QUEUED}/cancel")
+    assert resp.status_code == 303 and resp.headers["Location"] == f"/?cancel={QUEUED}#queue"
+    assert sent(spool_dir) == [spool.Cancel(QUEUED)]
+    assert client.post("/queue/..%2f..%2fetc/cancel").status_code == 404
+    assert client.post("/queue/ABCDEF0123456789/cancel").status_code == 404
+
+
+def test_stop_takes_two_deliberate_clicks_and_no_script(client, spool_dir: Path):
+    page = client.get(f"/runs/{RUNNING}").get_data(as_text=True)
+    assert "<details" in page and "<summary>Stop this run</summary>" in page
+    assert f'<form class="panel box" method="post" action="/runs/{RUNNING}/stop"' in page and "<script" not in page
+    assert "Stop this run" not in client.get(f"/runs/{STOPPED}").get_data(as_text=True)
+    resp = client.post(f"/runs/{RUNNING}/stop")
+    assert resp.status_code == 303 and resp.headers["Location"] == f"/runs/{RUNNING}?stop=sent"
+    assert sent(spool_dir) == [spool.Stop(RUNNING)]
+    assert "The stop was sent." in client.get(resp.headers["Location"]).get_data(as_text=True)
+
+
+def test_a_finished_or_unknown_run_cannot_be_stopped(client, spool_dir: Path):
+    assert client.post(f"/runs/{STOPPED}/stop").status_code == 409
+    assert client.post("/runs/20991231-000000-0000000/stop").status_code == 404
+    assert client.post("/runs/r1/stop").status_code == 404
+    assert sent(spool_dir) == []
+
+
+def test_the_run_page_shows_what_came_of_a_stop(client):
+    assert f"run {STOPPED} was asked to stop" in client.get(f"/runs/{STOPPED}").get_data(as_text=True)
+
+
+# --- the JSON API ---------------------------------------------------------------------------
+
+
+def test_api_queue(client, spool_dir: Path):
+    resp = client.post("/api/queue", json={"source": {"kind": "qa-release", "ref": "qa/x"}, "tests": ["hw.gain"],
+                                           "repeat": 3})
+    assert resp.status_code == 202
+    body = resp.get_json()
+    assert body["status"] == "sent" and body["request"]["origin"] == "web" and body["request"]["level"] == "standard"
+    assert sent(spool_dir) == [spool.Queue(body["id"], RunRequest.from_json(body["request"]))]
+    again = client.post("/api/queue", json={"source": {"kind": "qa-release", "ref": "qa/x"}, "tests": ["hw.gain"],
+                                            "repeat": 3})
+    assert again.status_code == 409 and "identical request" in again.get_json()["error"]
+
+
+@pytest.mark.parametrize("body, message", [
+    ({"level": "quick"}, "source is required"),
+    ({"source": {"kind": "release", "ref": None}, "origin": "cli"}, "unknown keys ['origin']"),
+    ({"source": {"kind": "release", "ref": None}, "tests": "hw.gain"}, "tests must be a list or null"),
+    ([1, 2], "the body must be a JSON object"),
+])
+def test_api_queue_refuses_bad_requests(client, spool_dir: Path, body, message):
+    resp = client.post("/api/queue", json=body)
+    assert resp.status_code == 400 and message in resp.get_json()["error"]
+    assert sent(spool_dir) == []
+
+
+def test_api_queue_refuses_a_body_that_is_not_json(client):
+    resp = client.post("/api/queue", data="source=release", content_type="application/x-www-form-urlencoded")
+    assert resp.status_code == 400 and resp.get_json()["error"] == "the body must be a JSON object"
+
+
+def test_api_cancel_and_stop(client, spool_dir: Path):
+    assert client.post(f"/api/queue/{QUEUED}/cancel").status_code == 202
+    assert client.post("/api/queue/nope/cancel").status_code == 404
+    assert client.post(f"/api/runs/{RUNNING}/stop").get_json() == {"run_id": RUNNING, "status": "sent"}
+    assert client.post(f"/api/runs/{STOPPED}/stop").status_code == 409
+    assert sent(spool_dir) == [spool.Cancel(QUEUED), spool.Stop(RUNNING)]
+
+
+def test_api_status_has_the_queue(client):
+    body = client.get("/api/status").get_json()
+    assert [r["run_id"] for r in body["running"]] == [RUNNING]
+    assert [i["status"] for i in body["queue"]["items"]] == ["done", "rejected", "running", "queued"]
+    assert body["pending"] == [{"action": "cancel", "id": "0" * 15 + "8"}]
+
+
+def test_controls_are_documented_for_agents(client):
+    text = client.get("/agents").get_data(as_text=True)
+    for route in ("POST /api/queue", "POST /api/queue/<id>/cancel", "POST /api/runs/<run_id>/stop"):
+        assert route in text
+    assert "read-only" not in text
+
+
+def test_a_bad_file_waiting_in_the_spool_does_not_break_the_page(client, spool_dir: Path):
+    (spool_dir / "9-z.json").write_text('{"action": "queue", "id": "0123456789abcdef", "request": {"argv": ["sh"]}}')
+    (spool_dir / "9-zz.json").symlink_to(spool_dir.parent / "results" / "index.json")
+    page = client.get("/").get_data(as_text=True)
+    assert "a request file the tester will refuse: a symbolic link, not a request file" in page
+    assert client.post("/queue", data=FORM).status_code == 303

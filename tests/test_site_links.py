@@ -17,7 +17,7 @@ from espotek_qa.web.app import create_app
 
 @pytest.fixture
 def results(tmp_path: Path) -> Path:
-    return build(tmp_path)
+    return build(tmp_path / "results")
 
 
 class Links(HTMLParser):
@@ -30,7 +30,7 @@ class Links(HTMLParser):
 
 
 def test_every_link_on_every_page_resolves(results: Path):
-    client = create_app(results).test_client()
+    client = create_app(results, results.parent / "requests").test_client()
     seen = {"/", "/agents", "/api/runs", "/api/runs/latest", "/api/runs/r1", "/api/runs/r1/windows11",
             "/api/status", f"/api/runs/{RUNNING}/windows11"}
     queue = sorted(seen)
@@ -63,22 +63,22 @@ def test_every_link_on_every_page_resolves(results: Path):
 
 
 def test_a_nan_measurement_shows_as_out_of_range(results: Path):
-    page = create_app(results).test_client().get("/runs/r1/windows11").get_data(as_text=True)
+    page = create_app(results, results.parent / "requests").test_client().get("/runs/r1/windows11").get_data(as_text=True)
     assert '<td class="mono out-of-range">NaN s</td>' in page
 
 
 def test_an_artifact_that_was_never_saved_is_not_a_link(results: Path):
-    page = create_app(results).test_client().get("/runs/r1/linux-deb").get_data(as_text=True)
+    page = create_app(results, results.parent / "requests").test_client().get("/runs/r1/linux-deb").get_data(as_text=True)
     assert "app stdout/stderr (not saved" in page
 
 
 def test_a_target_that_ended_without_a_report_says_why(results: Path):
-    page = create_app(results).test_client().get("/runs/r1/windows10").get_data(as_text=True)
+    page = create_app(results, results.parent / "requests").test_client().get("/runs/r1/windows10").get_data(as_text=True)
     assert "ended without a report: <b>the tester stopped during this run</b>" in page
 
 
 def test_api_lists_a_targets_logs(results: Path):
-    body = create_app(results).test_client().get("/api/runs/r1/macos").get_json()
+    body = create_app(results, results.parent / "requests").test_client().get("/api/runs/r1/macos").get_json()
     assert body["logs"] == ["logs/auto-qa.log", "logs/install.log"]
 
 

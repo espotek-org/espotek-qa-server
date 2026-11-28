@@ -8,12 +8,12 @@ from espotek_qa.web.app import create_app
 
 @pytest.fixture
 def results(tmp_path: Path) -> Path:
-    return build(tmp_path)
+    return build(tmp_path / "results")
 
 
 @pytest.fixture
 def client(results: Path):
-    return create_app(results).test_client()
+    return create_app(results, results.parent / "requests").test_client()
 
 
 def test_pages_and_api_are_public(client):

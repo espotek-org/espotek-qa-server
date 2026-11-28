@@ -1,11 +1,13 @@
 Labrador QA results: notes for agents
 
-The site is public and read-only; no authentication. For example
+The site is public, with no authentication. Reading is free; it also takes
+requests to queue, cancel and stop runs (below). For example
   curl https://{{ host }}/api/runs/latest
 
 Endpoints (all JSON):
-  /api/status                what is running now: running[], the runs with status
-                             "running", each with its targets' status and progress
+  /api/status                what is running now and what is waiting: running[] (the
+                             runs with status "running", each with its targets' status
+                             and progress), queue and pending (see Controls)
   /api/runs                  every run, newest first, with per-target results
   /api/runs/latest           the newest run's run.json
   /api/runs/<run_id>         one run.json: release, request, targets[]
@@ -45,6 +47,36 @@ logs/install.log, logs/auto-qa.log (the app's output) and, for VMs,
 logs/serial.log and logs/vmware.log. The app's own progress is at
 auto-qa/progress.log. A measurement whose value is null is one the app
 couldn't take (it measured NaN, which JSON can't hold).
+
+Controls (POST, JSON in and out; all public):
+  POST /api/queue                 queue a run. The body is a request without origin,
+                                  of which only source is required:
+                                    {"source": {"kind": "release", "ref": null},
+                                     "targets": ["windows11"], "level": "quick",
+                                     "tests": ["hw.gain", "*_831hz"], "repeat": 5}
+                                  targets null or absent: every enabled target; level
+                                  quick, standard (the default) or thorough; tests null
+                                  or absent: every test of the level, else up to 20 ids,
+                                  dotted prefixes or globs; repeat 1 to 200 (default 1).
+                                  A qa-release source names a branch, "ref": "qa/<name>".
+                                  202 {"id", "status": "sent", "request"}; 400 {"error"}
+                                  for a bad request; 409 {"error"} when 10 requests are
+                                  already waiting or an identical one is.
+  POST /api/queue/<id>/cancel     cancel a waiting request; one that has started has its
+                                  run stopped. 202 {"id", "status": "sent"}
+  POST /api/runs/<run_id>/stop    stop a running run, whoever started it. 202, or 409 if
+                                  the run has finished
+A POST whose Origin header names another site gets 403.
+
+"sent" means the request is in the tester's spool. The tester's dispatcher reads it
+within seconds and decides; until then it is listed in /api/status's pending[]. Then
+queue.items[] holds it with a status: queued, running, done (with the run's run_id
+and result), failed (its run never started; message says why), cancelled or rejected
+(message says why). queue.actions[] records what came of cancel and stop requests,
+done or rejected, with a message. Runs take turns with the release poll, one at a
+time, so a queued request can wait for hours behind a full release run. A stopped
+run finishes the target it is on cleanly (its result is "stopped") and doesn't start
+the rest, which takes a minute or two.
 
 How to review a run:
 1. Start from /api/runs/latest. A target whose result isn't "pass" has

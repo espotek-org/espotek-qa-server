@@ -15,6 +15,17 @@
 <p class="muted">Suite: {{ request.describe() }}{% if not request.full_suite %}, so this is a partial run, and a pass here doesn't mean the release passed its QA{% endif %}.
   Started {{ {'cli': 'by hand with qa run', 'poll': 'by the release poll', 'web': 'from the queue (this site or qa queue add)'}[request.origin] }}.</p>
 {% endif %}
+{% if error %}<p class="notice bad">{{ error }}</p>{% endif %}
+{% if stop_sent %}<p class="notice ok">The stop was sent. The run stops the target it is on cleanly (it stops the app, keeps its results, resets the VM and checks the board), which takes a minute or two; the targets after it won't start.</p>{% endif %}
+{% for a in stops %}<p class="muted">Stop request at {{ a.at.replace('T', ' ') }}: <span class="pill {{ 'pass' if a.status == 'done' else 'rejected' }}">{{ a.status }}</span> {{ a.message }}</p>{% endfor %}
+{% if run.status == 'running' %}
+<details style="margin: 10px 0;"><summary>Stop this run</summary>
+  <form class="panel box" method="post" action="/runs/{{ run.run_id }}/stop" style="margin-top: 8px;">
+    <p style="margin-top: 0;">Stopping ends the target that is running now, keeping what it has recorded, and the targets after it don't start. Anyone can do this, so only stop a run that shouldn't go on.</p>
+    <button type="submit" class="danger">Stop the run</button>
+  </form>
+</details>
+{% endif %}
 
 <h2>Targets</h2>
 <div class="panel scroll"><table>

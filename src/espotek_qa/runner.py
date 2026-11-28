@@ -535,7 +535,11 @@ def close_abandoned_runs() -> None:
     """Finish the record of any run whose process ended without finishing it (a reboot, a
     power cut, a killed `qa run`), which would otherwise show as running for good. Only the
     holder of the run lock writes runs, so call this holding it: every run still marked as
-    running then is one nobody is going to finish."""
+    running then is one nobody is going to finish, and a state/running.json was left by a
+    process that died (a live run removes its own)."""
+    if PATHS.running.exists():
+        log(f"removing {PATHS.running}, left by a run whose process died")
+        PATHS.running.unlink()
     for f in sorted(PATHS.results.glob("*/run.json")):
         summary = json.loads(f.read_text())
         if summary["status"] == "done":

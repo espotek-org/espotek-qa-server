@@ -1,8 +1,13 @@
-"""Public, read-only results site (qa-results.espotek.com), served by waitress
-on localhost behind a Cloudflare tunnel. Runs as the unprivileged `qaweb`
-account and only ever reads the results directory. Labrador is open source and
-the results hold nothing confidential, so there is no login; agents use the
-/api/ routes.
+"""Public results site (qa-results.espotek.com), served by waitress on localhost
+behind a Cloudflare tunnel. Labrador is open source and the results hold nothing
+confidential, so there is no login; agents use the /api/ routes.
+
+It also takes requests to queue, cancel and stop runs (the owner made these controls
+public, 2026-11-28). It runs as the unprivileged `qaweb` account, which can read the
+results directory and add files to one spool directory, and that is all it does: it never
+starts or signals a process and never reads the tester's config. It checks a request with
+the same code the dispatcher uses, so that most mistakes get a specific answer at once,
+writes it to the spool, and `qa dispatch` (the admin account) decides and acts.
 """
 
 from __future__ import annotations
@@ -10,15 +15,66 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
-from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
+from flask import Flask, Response, abort, jsonify, redirect, render_template, request, send_from_directory
+from werkzeug.datastructures import MultiDict
 from werkzeug.utils import safe_join
 
-from ..request import RunRequest
+from .. import spool
+from ..platforms.registry import TARGETS
+from ..request import LEVELS, MAX_REPEAT, RunRequest, Source, parse_tests
+
+# Groups of the results the server records itself, which no --auto-qa selection names.
+SERVER_GROUPS = ("install", "board", "auto_qa")
+EMPTY_FORM = MultiDict({"source": "release", "branch": "", "level": "standard", "tests": "", "repeat": "1"})
 
 
-def create_app(results_dir: Path) -> Flask:
+def request_from_form(form: MultiDict) -> RunRequest:
+    """The run the "Queue a run" form asks for. Raises ValueError saying what is wrong."""
+    if form["source"] == "release":
+        source = Source("release", None)
+    elif form["source"] == "qa-release":
+        source = Source("qa-release", form["branch"].strip())
+    else:
+        raise ValueError("choose the published release or a QA release branch")
+    try:
+        repeat = int(form["repeat"])
+    except ValueError:
+        raise ValueError(f"repeat must be a whole number from 1 to {MAX_REPEAT}, got {form['repeat']!r}") from None
+    targets = tuple(form.getlist("targets"))
+    tests = form["tests"].strip()
+    return RunRequest(source, targets=targets or None, level=form["level"],
+                      tests=parse_tests(tests) if tests else None, repeat=repeat, origin="web")
+
+
+def request_from_api(body) -> RunRequest:
+    """The run POST /api/queue asks for: a RunRequest's JSON without origin, in which only
+    source is required (agents.txt). Raises ValueError saying what is wrong."""
+    optional = {"targets": None, "level": "standard", "tests": None, "repeat": 1}
+    if not isinstance(body, dict):
+        raise ValueError("the body must be a JSON object")
+    unknown = set(body) - {"source", *optional}
+    if unknown:
+        raise ValueError(f"unknown keys {sorted(unknown)}; a request has source, targets, level, tests and repeat")
+    if "source" not in body:
+        raise ValueError("source is required")
+    return RunRequest.from_json(optional | body | {"origin": "web"})
+
+
+def create_app(results_dir: Path, spool_dir: Path) -> Flask:
     app = Flask(__name__)
+
+    @app.template_filter("describe")
+    def describe(request_json: dict) -> str:
+        return RunRequest.from_json(request_json).describe()
+
+    @app.template_filter("source_label")
+    def source_label(request_json: dict) -> str:
+        source = Source.from_json(request_json["source"])
+        if source.kind == "qa-release":
+            return f"QA release {source.ref}"
+        return "the published release" if source.ref is None else f"release {source.ref}"
 
     @app.after_request
     def headers(resp: Response) -> Response:
@@ -36,6 +92,13 @@ def create_app(results_dir: Path) -> Flask:
     @app.get("/healthz")
     def healthz():
         return "ok\n"
+
+    @app.before_request
+    def same_site_posts_only():
+        # Browsers name the page a POST comes from; curl and agents may send no Origin at all.
+        origin = request.headers.get("Origin")
+        if request.method == "POST" and origin is not None and urlparse(origin).netloc != request.host:
+            abort(403)
 
     # --- data -----------------------------------------------------------------
 
@@ -75,16 +138,98 @@ def create_app(results_dir: Path) -> Flask:
         """The runs index.json shows as running, with each target's progress."""
         return [r for r in index()["runs"] if r["status"] == "running"]
 
+    def queue_view() -> dict:
+        if not (results_dir / "queue.json").exists():  # no dispatcher has run yet
+            return {"updated_at": None, "max_queued": spool.MAX_QUEUED, "items": [], "actions": []}
+        return load("queue.json")
+
+    def waiting(view: dict, pending: list[spool.Command | spool.Rejected]) -> list[tuple[str, RunRequest]]:
+        """The requests waiting for their turn: queued by the dispatcher, or still in the spool."""
+        return ([(i["id"], RunRequest.from_json(i["request"])) for i in view["items"] if i["status"] == "queued"]
+                + [(c.id, c.request) for c in pending if isinstance(c, spool.Queue)])
+
+    def status() -> dict:
+        return {"running": running(), "queue": queue_view(),
+                "pending": spool.pending_json(spool_dir)}
+
+    known_ids: dict[tuple[str, str], list[str]] = {}
+
+    def known_test_ids() -> list[str]:
+        """The app's test ids in the newest full-suite run that finished (wasn't stopped), from
+        its largest report (read once per run), as suggestions for the form."""
+        for r in index()["runs"]:
+            started = [t for t in r["targets"] if t["progress"] is not None]
+            if r["status"] != "done" or r["result"] == "stopped" or r["full_suite"] is False or not started:
+                continue
+            biggest = max(started, key=lambda t: t["progress"]["done"])
+            key = (r["run_id"], biggest["id"])
+            if key not in known_ids:
+                report = load(r["run_id"], biggest["id"], "report.json")
+                known_ids.clear()
+                known_ids[key] = list(dict.fromkeys(t["id"] for t in report["tests"]
+                                                    if t["group"] not in SERVER_GROUPS))
+            return known_ids[key]
+        return []
+
+    def home(*, form: MultiDict = EMPTY_FORM, error: str | None = None) -> str:
+        notice = None
+        if spool.ID.fullmatch(request.args.get("queued", "")):  # query parameters are optional
+            notice = (f"Request {request.args['queued']} was sent. It shows in the queue below once the tester "
+                      "has read it, which takes a few seconds.")
+        elif spool.ID.fullmatch(request.args.get("cancel", "")):
+            notice = f"The cancel of {request.args['cancel']} was sent to the tester."
+        return render_template("runs.html", runs=index()["runs"], status=status(), notice=notice, error=error,
+                               form=form, targets=list(TARGETS), levels=LEVELS, max_repeat=MAX_REPEAT,
+                               known_ids=known_test_ids())
+
     @app.get("/")
     def runs():
-        return render_template("runs.html", runs=index()["runs"], running=running())
+        return home()
+
+    @app.post("/queue")
+    def queue_form():
+        try:
+            req = request_from_form(request.form)
+        except ValueError as e:
+            return home(form=request.form, error=f"Not queued: {e}."), 400
+        refusal = spool.queue_refusal_or_none(req, waiting(queue_view(), spool.pending(spool_dir)))
+        if refusal is not None:
+            return home(form=request.form, error=f"Not queued: {refusal}."), 409
+        item_id = spool.new_id()
+        spool.write(spool_dir, spool.Queue(item_id, req))
+        return redirect(f"/?queued={item_id}#queue", 303)
+
+    @app.post("/queue/<item_id>/cancel")
+    def cancel_form(item_id: str):
+        if not spool.ID.fullmatch(item_id):
+            abort(404)
+        spool.write(spool_dir, spool.Cancel(item_id))
+        return redirect(f"/?cancel={item_id}#queue", 303)
+
+    def stoppable(run_id: str) -> dict:
+        """The run.json of a run that can be asked to stop; 404 for no such run."""
+        if not spool.RUN_ID.fullmatch(run_id):
+            abort(404)
+        return load(run_id, "run.json")
+
+    @app.post("/runs/<run_id>/stop")
+    def stop_form(run_id: str):
+        summary = stoppable(run_id)
+        if summary["status"] != "running":
+            return run_page(summary, error="This run has finished, so there is nothing to stop."), 409
+        spool.write(spool_dir, spool.Stop(run_id))
+        return redirect(f"/runs/{run_id}?stop=sent", 303)
+
+    def run_page(summary: dict, *, error: str | None = None) -> str:
+        # null in runs recorded before requests existed, which show nothing about it
+        req = None if summary["request"] is None else RunRequest.from_json(summary["request"])
+        stops = [a for a in queue_view()["actions"] if a["action"] == "stop" and a["subject"] == summary["run_id"]]
+        return render_template("run.html", run=summary, request=req, error=error, stops=stops,
+                               stop_sent=request.args.get("stop") == "sent")  # an optional query parameter
 
     @app.get("/runs/<run_id>")
     def run(run_id: str):
-        summary = load(run_id, "run.json")
-        # null in runs recorded before requests existed, which show nothing about it
-        request = None if summary["request"] is None else RunRequest.from_json(summary["request"])
-        return render_template("run.html", run=summary, request=request)
+        return run_page(load(run_id, "run.json"))
 
     @app.get("/runs/<run_id>/<target>")
     def target(run_id: str, target: str):
@@ -154,7 +299,38 @@ def create_app(results_dir: Path) -> Flask:
 
     @app.get("/api/status")
     def api_status():
-        return jsonify({"running": running()})
+        return jsonify(status())
+
+    def api_error(code: int, message: str):
+        return jsonify({"error": message}), code
+
+    @app.post("/api/queue")
+    def api_queue():
+        try:
+            req = request_from_api(request.get_json(force=True, silent=True))  # None for a body that isn't JSON
+        except ValueError as e:
+            return api_error(400, str(e))
+        refusal = spool.queue_refusal_or_none(req, waiting(queue_view(), spool.pending(spool_dir)))
+        if refusal is not None:
+            return api_error(409, refusal)
+        item_id = spool.new_id()
+        spool.write(spool_dir, spool.Queue(item_id, req))
+        return jsonify({"id": item_id, "status": "sent", "request": req.to_json()}), 202
+
+    @app.post("/api/queue/<item_id>/cancel")
+    def api_cancel(item_id: str):
+        if not spool.ID.fullmatch(item_id):
+            return api_error(404, f"{item_id!r} is not a request id")
+        spool.write(spool_dir, spool.Cancel(item_id))
+        return jsonify({"id": item_id, "status": "sent"}), 202
+
+    @app.post("/api/runs/<run_id>/stop")
+    def api_stop(run_id: str):
+        summary = stoppable(run_id)
+        if summary["status"] != "running":
+            return api_error(409, f"run {run_id} has finished")
+        spool.write(spool_dir, spool.Stop(run_id))
+        return jsonify({"run_id": run_id, "status": "sent"}), 202
 
     @app.get("/api/runs/<run_id>/<target>")
     def api_target(run_id: str, target: str):
@@ -168,9 +344,11 @@ def create_app(results_dir: Path) -> Flask:
     return app
 
 
-def serve(results_dir: Path, port: int) -> None:
+def serve(results_dir: Path, spool_dir: Path, port: int) -> None:
     from waitress import serve as waitress_serve
 
-    app = create_app(results_dir)
-    print(f"serving {results_dir} on 127.0.0.1:{port}", flush=True)
+    if not spool_dir.is_dir():
+        raise FileNotFoundError(f"{spool_dir}: the spool directory doesn't exist (bootstrap.sh creates it)")
+    app = create_app(results_dir, spool_dir)
+    print(f"serving {results_dir} on 127.0.0.1:{port}, requests to {spool_dir}", flush=True)
     waitress_serve(app, host="127.0.0.1", port=port, threads=8, ident="labrador-qa")

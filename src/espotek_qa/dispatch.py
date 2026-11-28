@@ -1,0 +1,277 @@
+"""`qa dispatch`: the only process that acts on the spool (spool.py). launchd starts it as
+the admin account whenever the spool directory has a file in it, and at boot, so a queue
+left by a reboot carries on (com.espotek.qa.dispatch, QueueDirectories and RunAtLoad).
+
+It loops until there is nothing left to do: it reads and deletes every spool file, keeps
+the queue in state/queue.json and a public view of it in results/queue.json (the results
+site reads only the results directory), starts the next queued request as a child
+`qa run` whenever no run holds the run lock, signals the running run when asked to stop
+it, and exits once the spool and the queue are empty and no child is running. The web
+process never starts or signals anything itself.
+
+A queue item is queued, running, done (with its run's result), failed (its `qa run`
+ended without starting a run), cancelled or rejected, with a message saying why. Cancel
+and stop requests are recorded as actions, done or rejected."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from . import locks, spool
+from .config import Paths, log
+from .request import RunRequest
+from .runner import now_iso, write_json
+from .stop import EXIT_STOPPED
+
+POLL_S = 2.0
+# Finished items and actions kept in the queue's history.
+HISTORY = 20
+# A writer renames its temporary dot-file into place at once; one this old was abandoned.
+STALE_TMP_S = 60
+
+
+def qa_run_argv(request: RunRequest) -> list[str]:
+    """The child that runs a queued request: this installation's own `qa run`."""
+    return [str(Path(sys.executable).parent / "qa"), "run", "--request-json", json.dumps(request.to_json())]
+
+
+class Dispatcher:
+    def __init__(self, paths: Paths, *, child_argv: Callable[[RunRequest], list[str]] = qa_run_argv,
+                 poll_s: float = POLL_S):
+        self.paths = paths
+        self.child_argv = child_argv
+        self.poll_s = poll_s
+        # absent until the first dispatcher runs
+        self.state: dict[str, Any] = (json.loads(paths.queue_state.read_text()) if paths.queue_state.exists()
+                                      else {"items": [], "actions": []})
+        self.child: subprocess.Popen | None = None
+        self.child_item: dict | None = None
+        self.cancel_requested = False
+        self.terminating = False
+        self._published: str | None = None
+
+    # --- the loop ------------------------------------------------------------------------
+
+    def run(self) -> int:
+        self.paths.state.mkdir(parents=True, exist_ok=True)
+        with self.paths.dispatch_lock.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                log("another dispatcher is running; leaving the spool to it")
+                return 0
+            signal.signal(signal.SIGTERM, self._on_sigterm)
+            self.recover()
+            while True:
+                self.step()
+                if self.terminating:
+                    self.shutdown()
+                    return 0
+                if self.idle():
+                    log("the spool and the queue are empty and nothing is running; exiting")
+                    return 0
+                time.sleep(self.poll_s)
+
+    def _on_sigterm(self, signum, frame) -> None:
+        os.write(2, b"SIGTERM: the dispatcher stops after this step\n")
+        self.terminating = True
+
+    def step(self) -> None:
+        self.ingest()
+        self.reap()
+        if not self.terminating:
+            self.start_next()
+        self.save()
+
+    def idle(self) -> bool:
+        return (self.child is None and not self.items("queued")
+                and not any(not p.name.startswith(".") for p in self.paths.requests.iterdir()))
+
+    def items(self, status: str) -> list[dict]:
+        return [i for i in self.state["items"] if i["status"] == status]
+
+    # --- the spool -----------------------------------------------------------------------
+
+    def ingest(self) -> None:
+        """Read, delete and act on every spool file, oldest first."""
+        for path in sorted(self.paths.requests.iterdir()):
+            if path.name.startswith("."):
+                try:
+                    age = time.time() - path.lstat().st_mtime
+                except FileNotFoundError:  # renamed into place since the listing
+                    continue
+                if age > STALE_TMP_S:
+                    log(f"removing {path.name}, a temporary file its writer never finished")
+                    path.unlink()
+                continue
+            try:
+                cmd = spool.read(path)
+            except spool.Rejected as e:
+                path.unlink()
+                log(f"rejected spool file {path.name}: {e}")
+                self.action("file", e.id or path.name, "rejected", f"the request file was refused: {e}")
+                continue
+            path.unlink()
+            if isinstance(cmd, spool.Queue):
+                self.queue(cmd)
+            elif isinstance(cmd, spool.Cancel):
+                self.cancel(cmd.id)
+            elif isinstance(cmd, spool.Stop):
+                self.stop(cmd.run_id)
+            else:
+                raise TypeError(f"unhandled spool command {cmd!r}")
+
+    def action(self, action: str, subject: str, status: str, message: str) -> None:
+        self.state["actions"].append({"at": now_iso(), "action": action, "subject": subject, "status": status,
+                                      "message": message})
+
+    def queue(self, cmd: spool.Queue) -> None:
+        if any(i["id"] == cmd.id for i in self.state["items"]):
+            self.action("queue", cmd.id, "rejected", "a request with this id was sent before")
+            return
+        waiting = [(i["id"], RunRequest.from_json(i["request"])) for i in self.items("queued")]
+        refusal = spool.queue_refusal_or_none(cmd.request, waiting)
+        now = now_iso()
+        self.state["items"].append({
+            "id": cmd.id, "request": cmd.request.to_json(), "status": "queued" if refusal is None else "rejected",
+            "message": "" if refusal is None else refusal, "queued_at": now, "started_at": None,
+            "finished_at": None if refusal is None else now, "run_id": None, "result": None})
+        log(f"queue {cmd.id}: {cmd.request.describe()}: {'queued' if refusal is None else 'rejected, ' + refusal}")
+
+    def cancel(self, item_id: str) -> None:
+        item = next((i for i in self.state["items"] if i["id"] == item_id), None)
+        if item is None or item["status"] not in ("queued", "running"):
+            self.action("cancel", item_id, "rejected", f"no request {item_id} is waiting or running")
+        elif item["status"] == "queued":
+            item.update(status="cancelled", finished_at=now_iso(), message="cancelled before it started")
+            self.action("cancel", item_id, "done", "cancelled before it started")
+        else:
+            assert self.child is not None and self.child_item is item  # recover() ends earlier dispatchers' items
+            self.cancel_requested = True
+            self.child.send_signal(signal.SIGTERM)
+            self.action("cancel", item_id, "done", "it had started, so its run was asked to stop")
+        log(f"cancel {item_id}: {self.state['actions'][-1]['message']}")
+
+    def stop(self, run_id: str) -> None:
+        """Signal the run holding the run lock, whoever started it. state/running.json names it,
+        and is trusted only while the run lock is really held."""
+        if not (self.paths.running.exists() and locks.is_held(self.paths.run_lock)):
+            self.action("stop", run_id, "rejected", f"run {run_id} isn't running: no run is in progress")
+        else:
+            running = json.loads(self.paths.running.read_text())
+            if running["run_id"] != run_id:
+                self.action("stop", run_id, "rejected", f"run {run_id} isn't running (run {running['run_id']} is)")
+            else:
+                try:
+                    os.kill(running["pid"], signal.SIGTERM)
+                except ProcessLookupError:
+                    self.action("stop", run_id, "rejected", f"run {run_id} ended before the stop reached it")
+                else:
+                    self.action("stop", run_id, "done", f"run {run_id} was asked to stop")
+        log(f"stop {run_id}: {self.state['actions'][-1]['message']}")
+
+    # --- the child run -------------------------------------------------------------------
+
+    def start_next(self) -> None:
+        if self.child is not None:
+            return
+        waiting = self.items("queued")
+        if not waiting or locks.is_held(self.paths.run_lock):
+            return
+        item = waiting[0]
+        request = RunRequest.from_json(item["request"])
+        self.paths.queue_logs.mkdir(parents=True, exist_ok=True)
+        # The child's stdout (its run directory, printed at the end) and stderr go to files, so
+        # that it finishes cleanly even if this dispatcher ends first.
+        with self._out(item).open("w") as out, self._log(item).open("w") as err:
+            self.child = subprocess.Popen(self.child_argv(request), stdin=subprocess.DEVNULL, stdout=out,
+                                          stderr=err, start_new_session=True)
+        self.child_item = item
+        self.cancel_requested = False
+        item.update(status="running", started_at=now_iso())
+        log(f"queue {item['id']}: started qa run (pid {self.child.pid}): {request.describe()}")
+
+    def reap(self) -> None:
+        if self.child is None or self.child.poll() is None:
+            return
+        assert self.child_item is not None
+        code = self.child.returncode
+        self.finish(self.child_item, code)
+        log(f"queue {self.child_item['id']}: qa run exited {code}: {self.child_item['status']}")
+        self.child = self.child_item = None
+        self.cancel_requested = False
+
+    def finish(self, item: dict, code: int | None) -> None:
+        """Record how a started item ended: from the run directory its `qa run` printed, or,
+        when it started no run, from its exit code and the last line of its log. `code` is
+        None for an item an earlier dispatcher started, which ended while it ran."""
+        out = self._out(item).read_text().split()
+        run_id = Path(out[-1]).name if out else None
+        result = None if run_id is None else json.loads((self.paths.results / run_id / "run.json").read_text())["result"]
+        lines = self._log(item).read_text().strip().splitlines()
+        last = lines[-1] if lines else ""
+        if code is None:
+            status = "failed"
+            message = ("the dispatcher that started this run ended while it ran"
+                       + ("" if run_id is None else "; the run's page shows what it recorded"))
+        elif self.cancel_requested:
+            status = "cancelled"
+            message = "cancelled while it ran, so its run was stopped" if run_id else "cancelled before its run started"
+        elif run_id is not None:
+            status, message = "done", ""
+        elif code == EXIT_STOPPED:
+            status, message = "failed", "qa run was stopped before it started a run"
+        else:
+            status, message = "failed", f"qa run exited {code} without starting a run: {last}"
+        item.update(status=status, message=message, run_id=run_id, result=result, finished_at=now_iso())
+
+    def _out(self, item: dict) -> Path:
+        return self.paths.queue_logs / f"{item['id']}.out"
+
+    def _log(self, item: dict) -> Path:
+        return self.paths.queue_logs / f"{item['id']}.log"
+
+    def recover(self) -> None:
+        """Items still marked as running were started by a dispatcher that ended without
+        seeing them finish (it crashed, or was killed); nothing is watching them now."""
+        for item in self.items("running"):
+            self.finish(item, None)
+            log(f"queue {item['id']}: started by an earlier dispatcher that ended while it ran")
+
+    def shutdown(self) -> None:
+        """SIGTERM (the tester shutting down, or launchd unloading the job on a redeploy):
+        the running child is asked to stop too, and the queue waits for the next start."""
+        if self.child is not None:
+            assert self.child_item is not None
+            self.child.send_signal(signal.SIGTERM)
+            self.finish(self.child_item, None)
+            self.child_item["message"] = ("the dispatcher was stopped while this ran (the tester shutting down, "
+                                          "or a redeploy), and it asked the run to stop")
+            log(f"queue {self.child_item['id']}: asked qa run (pid {self.child.pid}) to stop")
+        self.save()
+
+    # --- the record ----------------------------------------------------------------------
+
+    def save(self) -> None:
+        """Write the queue and its public view, keeping the waiting and running items and the
+        last HISTORY finished items and actions."""
+        items = self.state["items"]
+        finished = [i for i in items if i["status"] not in ("queued", "running")]
+        keep = {id(i) for i in finished[-HISTORY:]}
+        self.state["items"] = [i for i in items if i["status"] in ("queued", "running") or id(i) in keep]
+        self.state["actions"] = self.state["actions"][-HISTORY:]
+        text = json.dumps(self.state, sort_keys=True)
+        if text == self._published:
+            return
+        write_json(self.paths.queue_state, self.state)
+        write_json(self.paths.queue_view, {"updated_at": now_iso(), "max_queued": spool.MAX_QUEUED} | self.state)
+        self._published = text

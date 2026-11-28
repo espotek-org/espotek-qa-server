@@ -71,6 +71,31 @@ class Paths:
         """{"run_id", "pid"} of the run holding the run lock, while it holds it."""
         return self.state / "running.json"
 
+    @property
+    def requests(self) -> Path:
+        """The spool the results site (account qaweb) and `qa queue`/`qa stop` write requests into."""
+        return self.home / "requests"
+
+    @property
+    def queue_state(self) -> Path:
+        """The dispatcher's queue."""
+        return self.state / "queue.json"
+
+    @property
+    def queue_view(self) -> Path:
+        """The queue as the results site shows it (the site reads only the results directory)."""
+        return self.results / "queue.json"
+
+    @property
+    def dispatch_lock(self) -> Path:
+        """One dispatcher at a time."""
+        return self.state / "dispatch.lock"
+
+    @property
+    def queue_logs(self) -> Path:
+        """The output of each `qa run` the dispatcher starts, by request id."""
+        return self.home / "logs" / "queue"
+
 
 PATHS = Paths(QA_HOME)
 
