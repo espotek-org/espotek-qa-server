@@ -935,3 +935,17 @@ So a Windows 7 target is its own platform (BIOS, SATA, e1000, UHCI, MBR,
 PowerShell-2-era provisioning), not a variant of the Windows 10 one, and it
 needs three downloads besides the ISOs: VMware Tools 12.4.5, KB4474419 and
 KB4490628.
+
+## 32-bit Windows 10 on Fusion (2026-11-28)
+
+- Fusion gives a 32-bit guest OS (`guestOS = "windows9"`) its 32-bit UEFI
+  firmware (vmware.log: "The EFI ROM is EFI2.7 32-bit"), and the x86 ISO boots
+  from it through bootia32.efi; the no-prompt boot image patch works as on x64.
+- On an NVMe disk, Setup crashed as it started: KMODE_EXCEPTION_NOT_HANDLED in
+  `stornvme.sys`, then an automatic restart into the same crash (the install
+  screens showed it from 167 s on). On an IDE disk the install, provisioning,
+  VMware Tools 12.4.5 (display adapter "VMware SVGA 3D" 9.17.7.4) and the
+  settle all went through, and the golden image was ready in 48 minutes.
+- That build was also the first with the guest scripts rewritten for
+  PowerShell 2.0 (schtasks task definitions, WMI, netsh, .NET's JSON
+  serializer); both desktop-session tasks ran their check job.
