@@ -22,6 +22,7 @@ from typing import Any
 
 from . import stop
 from .checks import Checks, InstallFailed
+from .cli_checks import CliChecks
 from .config import PATHS, Config, log
 from .diskimage import attached
 from .platforms import Target
@@ -234,6 +235,8 @@ class Run:
                         screens.take(sess, "install failed")
                         return Outcome(None, None, f"--auto-qa not run: {e}", install_failed=str(e))
                     screens.take(sess, "installed")
+                    live.update("checking labrador-cli")
+                    CliChecks(guest, platform, installed.labrador_cli, live.install, logs / "install.log").run_all()
                     live.update("running --auto-qa")
 
                     argv = auto_qa_argv(installed.labrador, platform.abs_path("out"), self.request)
