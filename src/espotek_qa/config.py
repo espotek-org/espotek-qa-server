@@ -50,7 +50,12 @@ class Paths:
 
     @property
     def results(self) -> Path:
-        return self.home / "results"
+        """Everything a run records, and what the results site serves. The name ends in
+        .noindex so that Spotlight leaves the directory alone: under a plain name it indexed
+        every file a run wrote (14,424 screenshots by 2026-11-29), at up to 200% of this
+        two-core host's CPU for seconds at a time, and a guest's USB stream lost frames in
+        those seconds (FINDINGS.md)."""
+        return self.home / "results.noindex"
 
     @property
     def state(self) -> Path:

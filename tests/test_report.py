@@ -80,7 +80,7 @@ def test_a_run_whose_process_died_is_closed(tmp_path: Path, monkeypatch):
     from espotek_qa.config import Paths
 
     monkeypatch.setattr(runner, "PATHS", Paths(tmp_path))
-    run = tmp_path / "results" / "r1"
+    run = tmp_path / "results.noindex" / "r1"
     (run / "linux-deb").mkdir(parents=True)
     progress = {"phase": "running --auto-qa", "done": 5, "total": 20, "line": "5/18 hw.x", "updated_at": "u"}
     target = {"id": "linux-deb", "result": None, "counts": None, "progress": None, "message": ""}
@@ -101,7 +101,7 @@ def test_a_run_whose_process_died_is_closed(tmp_path: Path, monkeypatch):
     assert report["complete"] is True and report["result"] == "error"
     assert report["progress"]["phase"] == "abandoned" and report["progress"]["done"] == 5
     assert s["targets"][0]["progress"] == report["progress"] and s["targets"][1]["progress"] is None
-    index = json.loads((tmp_path / "results" / "index.json").read_text())
+    index = json.loads((tmp_path / "results.noindex" / "index.json").read_text())
     assert index["runs"][0]["status"] == "done"
 
 

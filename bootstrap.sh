@@ -101,9 +101,16 @@ step "Directories under $QA_HOME"
 sudo mkdir -p "$QA_HOME"
 sudo chown "$ADMIN_USER":staff "$QA_HOME"
 chmod 755 "$QA_HOME"
-mkdir -p "$QA_HOME"/{app,python,results,state,logs,cache,work,requests}
+# The results directory's name ends in .noindex so that Spotlight doesn't index what a run
+# writes there while a VM needs the CPU (FINDINGS.md, 2026-11-29).
+# One-time move for the tester set up before that; removed once it has run there.
+if [ -d "$QA_HOME/results" ] && [ ! -e "$QA_HOME/results.noindex" ]; then
+  mv "$QA_HOME/results" "$QA_HOME/results.noindex"
+  echo "moved $QA_HOME/results to $QA_HOME/results.noindex"
+fi
+mkdir -p "$QA_HOME"/{app,python,results.noindex,state,logs,cache,work,requests}
 mkdir -p -m 700 "$QA_HOME"/{secrets,ssh,vms}
-chmod 755 "$QA_HOME"/{app,python,results,state,logs,cache,work,requests}
+chmod 755 "$QA_HOME"/{app,python,results.noindex,state,logs,cache,work,requests}
 touch /Users/Shared/labrador-board.lock
 chmod 666 /Users/Shared/labrador-board.lock
 
@@ -288,7 +295,7 @@ install_daemon com.espotek.qa.web <<EOF
   <key>UserName</key><string>$WEB_USER</string>
   <key>ProgramArguments</key><array>
     <string>$QA_HOME/app/.venv/bin/qa</string><string>web</string>
-    <string>--results-dir</string><string>$QA_HOME/results</string>
+    <string>--results-dir</string><string>$QA_HOME/results.noindex</string>
     <string>--port</string><string>$WEB_PORT</string>
     <string>--spool-dir</string><string>$QA_HOME/requests</string>
   </array>

@@ -13,7 +13,7 @@ from espotek_qa.request import RunRequest, Source
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(cli, "PATHS", Paths(tmp_path))
-    for d in ("requests", "results", "state"):
+    for d in ("requests", "results.noindex", "state"):
         (tmp_path / d).mkdir()
     return tmp_path
 
@@ -57,7 +57,7 @@ def test_queue_list(home: Path, capsys):
     assert capsys.readouterr().out == "the queue is empty\n"
     spool.write(home / "requests", spool.Cancel("b" * 16))
     request = RunRequest(Source("release", None), level="quick", origin="web").to_json()
-    (home / "results" / "queue.json").write_text(json.dumps({"updated_at": "u", "max_queued": 10, "items": [
+    (home / "results.noindex" / "queue.json").write_text(json.dumps({"updated_at": "u", "max_queued": 10, "items": [
         {"id": "a" * 16, "request": request, "status": "done", "message": "", "queued_at": "q", "started_at": "s",
          "finished_at": "f", "run_id": "20261128-051028-dba7a80", "result": "pass"}], "actions": [
         {"at": "t", "action": "stop", "subject": "20261128-051028-dba7a80", "status": "rejected",

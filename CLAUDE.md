@@ -154,7 +154,7 @@ the next batch of new tests; that must not happen again.
    one: QEMU used to abort halfway through a firmware round trip (see
    FINDINGS.md), and a stuck board would otherwise fail every later target.
 5. The install checks, the board check and the app's `report.json` are merged into
-   `results/<run-id>/<target>/report.json` (schema 2), which is rewritten
+   `results.noindex/<run-id>/<target>/report.json` (schema 2), which is rewritten
    while the target runs: when it starts, once the session is ready, after the
    install checks, after every 30 s pull of the app's output and at the end.
    It has `complete` (false until the target is finished, with a null
@@ -184,7 +184,7 @@ the next batch of new tests; that must not happen again.
    The dispatcher trusts no spool file (no links followed, one-link regular
    files of at most 4096 bytes, exact keys, `RunRequest` checks, origin
    forced to `web`), deletes every file it reads, keeps the queue in
-   `state/queue.json` with a public view in `results/queue.json`, starts the
+   `state/queue.json` with a public view in `results.noindex/queue.json`, starts the
    next queued request as a child `qa run --request-json` when no run holds
    the run lock, signals the run in `state/running.json` on a stop (only
    while the run lock is really held, so a stop works whoever started the

@@ -34,7 +34,7 @@ signal.signal(signal.SIGTERM, term)
 lock = open(home / "state" / "run.lock", "a")
 fcntl.flock(lock, fcntl.LOCK_EX)
 run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(4).hex()[:7]
-run = home / "results" / run_id
+run = home / "results.noindex" / run_id
 run.mkdir(parents=True)
 (home / "state" / "running.json").write_text(json.dumps({"run_id": run_id, "pid": os.getpid()}))
 deadline = time.monotonic() + 20
@@ -50,7 +50,7 @@ sys.exit(143 if stopped else 0)
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
-    for d in ("requests", "results", "state"):
+    for d in ("requests", "results.noindex", "state"):
         (tmp_path / d).mkdir()
     (tmp_path / "standin.py").write_text(STANDIN)
     return tmp_path
@@ -81,7 +81,7 @@ def item(d: Dispatcher, item_id: str) -> dict:
 
 
 def view(home: Path) -> dict:
-    return json.loads((home / "results" / "queue.json").read_text())
+    return json.loads((home / "results.noindex" / "queue.json").read_text())
 
 
 def test_a_queued_request_runs_and_records_its_run(home: Path):
@@ -93,7 +93,7 @@ def test_a_queued_request_runs_and_records_its_run(home: Path):
     drive(d, lambda: item(d, "a" * 16)["status"] != "running")
     done = item(d, "a" * 16)
     assert (done["status"], done["result"], done["message"]) == ("done", "pass", "")
-    assert (home / "results" / done["run_id"] / "run.json").exists()
+    assert (home / "results.noindex" / done["run_id"] / "run.json").exists()
     assert view(home)["items"] == d.state["items"] and view(home)["max_queued"] == 10
     assert d.idle()
 
@@ -177,7 +177,7 @@ def test_stop_signals_a_run_whoever_started_it(home: Path):
     d.step()
     assert d.state["actions"][-1]["message"] == f"run {run_id} was asked to stop"
     assert proc.wait(timeout=10) == 143
-    assert json.loads((home / "results" / run_id / "run.json").read_text())["result"] == "stopped"
+    assert json.loads((home / "results.noindex" / run_id / "run.json").read_text())["result"] == "stopped"
 
 
 def test_a_stale_running_json_without_the_lock_is_not_trusted(home: Path):
@@ -217,10 +217,10 @@ def test_a_request_that_starts_no_run_fails_with_the_reason(home: Path):
 
 def test_an_item_left_running_by_an_earlier_dispatcher_is_closed(home: Path):
     (home / "logs" / "queue").mkdir(parents=True)
-    (home / "logs" / "queue" / f"{'a' * 16}.out").write_text(f"{home}/results/20261128-051028-dba7a80\n")
+    (home / "logs" / "queue" / f"{'a' * 16}.out").write_text(f"{home}/results.noindex/20261128-051028-dba7a80\n")
     (home / "logs" / "queue" / f"{'a' * 16}.log").write_text("")
-    (home / "results" / "20261128-051028-dba7a80").mkdir()
-    (home / "results" / "20261128-051028-dba7a80" / "run.json").write_text(json.dumps({"result": "fail"}))
+    (home / "results.noindex" / "20261128-051028-dba7a80").mkdir()
+    (home / "results.noindex" / "20261128-051028-dba7a80" / "run.json").write_text(json.dumps({"result": "fail"}))
     (home / "state" / "queue.json").write_text(json.dumps({"actions": [], "items": [{
         "id": "a" * 16, "request": request().to_json(), "status": "running", "message": "",
         "queued_at": "q", "started_at": "s", "finished_at": None, "run_id": None, "result": None}]}))

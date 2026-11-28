@@ -179,7 +179,7 @@ class FakeTarget:
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(runner, "PATHS", Paths(tmp_path))
-    (tmp_path / "results").mkdir()
+    (tmp_path / "results.noindex").mkdir()
     monkeypatch.setattr(runner, "fetch_asset", lambda release, name: tmp_path / name)
     monkeypatch.setattr(runner, "POLL_S", 0.01)
     monkeypatch.setattr(runner, "PULL_EVERY_S", 0)
@@ -263,7 +263,7 @@ def test_a_run_stopped_while_waiting_for_the_run_lock_records_nothing(home: Path
         threading.Timer(0.2, sigterm).start()
         with pytest.raises(RunStopped):
             runner.run_release(cfg, RunRequest(Source("release", None)))
-    assert list((home / "results").iterdir()) == []
+    assert list((home / "results.noindex").iterdir()) == []
     assert not (home / "state" / "running.json").exists()
 
 
