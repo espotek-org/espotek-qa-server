@@ -10,7 +10,7 @@ $ErrorActionPreference = 'Stop'
 if ($Step -eq 'updates-off') {
     $au = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
     New-Item -Force $au | Out-Null
-    Set-ItemProperty $au -Name NoAutoUpdate -Type DWord -Value 1
+    New-ItemProperty $au -Name NoAutoUpdate -PropertyType DWord -Value 1 -Force | Out-Null
     'automatic updates: off by policy'
     'settle: updates-off done'
     exit 0

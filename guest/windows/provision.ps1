@@ -16,7 +16,7 @@ if (Get-ItemProperty $wl -Name AutoLogonCount -ErrorAction SilentlyContinue) { R
 Write-Output 'updates: none in the background (runs must be reproducible; update the golden image deliberately)'
 $au = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
 New-Item -Path $au -Force | Out-Null
-Set-ItemProperty $au -Name NoAutoUpdate -Type DWord -Value 1
+New-ItemProperty $au -Name NoAutoUpdate -PropertyType DWord -Value 1 -Force | Out-Null
 
 Write-Output 'power: never sleep, blank or lock'
 powercfg /change standby-timeout-ac 0
@@ -25,14 +25,14 @@ powercfg /change hibernate-timeout-ac 0
 powercfg /hibernate off
 $pers = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization'
 New-Item -Path $pers -Force | Out-Null
-Set-ItemProperty $pers -Name NoLockScreen -Type DWord -Value 1
+New-ItemProperty $pers -Name NoLockScreen -PropertyType DWord -Value 1 -Force | Out-Null
 Set-ItemProperty 'HKCU:\Control Panel\Desktop' -Name ScreenSaveActive -Value '0'
 
 # No lock screen and no "finish setting up" screen are Windows 10 settings; Windows 7 has neither.
 Write-Output 'desktop: no "finish setting up your device" screen over the test windows'
 $eng = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\UserProfileEngagement'
 New-Item -Path $eng -Force | Out-Null
-Set-ItemProperty $eng -Name ScoobeSystemSettingEnabled -Type DWord -Value 0
+New-ItemProperty $eng -Name ScoobeSystemSettingEnabled -PropertyType DWord -Value 0 -Force | Out-Null
 
 # Defender stays on, as on users' machines.
 
