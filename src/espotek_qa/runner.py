@@ -25,10 +25,12 @@ from .config import PATHS, Config, log
 from .diskimage import attached
 from .platforms import Target
 from .platforms.registry import targets_for
-from .release import Release, fetch_asset, prune_release_cache
+from .release import Release, fetch_asset, fetch_qa_release, fetch_release, prune_release_cache
 from .locks import flock
+from .request import RunRequest, Source
 from .session import Session
 
+# The cap on one run of --auto-qa, multiplied by the request's repeat count.
 AUTO_QA_TIMEOUT_S = 2 * 3600
 # No new progress line for this long means the app has hung: the longest gap between lines
 # in any run so far is the 61 s stream soak.
@@ -67,8 +69,9 @@ def write_json(path: Path, data: dict) -> None:
 
 
 class Run:
-    def __init__(self, cfg: Config, release: Release, targets: list[Target]):
+    def __init__(self, cfg: Config, request: RunRequest, release: Release, targets: list[Target]):
         self.cfg = cfg
+        self.request = request
         self.release = release
         self.targets = targets
         self.id = f"{datetime.now(UTC):%Y%m%d-%H%M%S}-{release.commit[:7]}"
@@ -76,13 +79,15 @@ class Run:
         self.dir.mkdir(parents=True)
         os.chmod(self.dir, 0o755)
         self.summary: dict[str, Any] = {
-            "schema_version": 1,
+            "schema_version": 2,
             "run_id": self.id,
             "status": "running",
             "result": None,
             "started_at": now_iso(),
             "finished_at": None,
             "release": release.to_json(),
+            # null only in runs recorded before requests existed (scripts/migrate_results_20261128.py)
+            "request": request.to_json(),
             "targets": [
                 {"id": t.id, "platform": t.platform.name, "asset": t.asset_name, "status": "pending",
                  "result": None, "counts": None, "message": "", "started_at": None, "finished_at": None,
@@ -101,7 +106,7 @@ class Run:
 
     def execute(self) -> bool:
         log(f"run {self.id}: release {self.release.tag} @ {self.release.commit[:12]}, "
-            f"targets {[t.id for t in self.targets]}")
+            f"targets {[t.id for t in self.targets]}, {self.request.describe()}")
         ok, _, out = self.host_update_firmware()
         if not ok:
             message = f"the board couldn't be put on this release's firmware before the run: {out[-300:]}"
@@ -190,7 +195,7 @@ class Run:
                 return Outcome(None, None, f"--auto-qa not run: {e}", install_failed=str(e))
             screens.take(sess, "installed")
 
-            argv = [installed.labrador, "--auto-qa", platform.abs_path("out")]
+            argv = auto_qa_argv(installed.labrador, platform.abs_path("out"), self.request)
             (logs / "auto-qa.argv").write_text(json.dumps(argv) + "\n")
             platform.start_auto_qa(guest, argv)
             outcome, exit_code, last_progress = self._watch(target, sess, screens)
@@ -199,16 +204,20 @@ class Run:
             if guest.run(platform.file_exists_cmd(platform.abs_path("auto-qa.log")), timeout=platform.command_timeout_s,
                          check=False).returncode == 0:
                 guest.get(f"{stage}/auto-qa.log", logs / "auto-qa.log")
-            if guest.run(platform.file_exists_cmd(platform.abs_path("out", "progress.log")),
-                         timeout=platform.command_timeout_s, check=False).returncode == 0:
+            have_progress = guest.run(platform.file_exists_cmd(platform.abs_path("out", "progress.log")),
+                                      timeout=platform.command_timeout_s, check=False).returncode == 0
+            if have_progress:
                 pull_output(guest, platform, tdir)
             have_report = (tdir / "auto-qa" / "report.json").exists()
 
-        if outcome == "never started":
+        options = self.request.auto_qa_args()
+        if outcome == "exited" and exit_code == 2 and options and not have_progress:
+            problem = options_refused(options, (logs / "auto-qa.log").read_text())
+        elif outcome == "never started":
             problem = ("this build doesn't support --auto-qa: it wrote no progress.log in time "
                        "(builds before --auto-qa ignore the flag and just open their window)")
         elif outcome == "timed out":
-            problem = f"--auto-qa did not finish within {AUTO_QA_TIMEOUT_S / 3600:.0f} h"
+            problem = f"--auto-qa did not finish within {self.auto_qa_timeout_s / 3600:.0f} h"
         elif outcome == "stalled":
             problem = (f"--auto-qa made no progress for {AUTO_QA_STALL_S / 60:.0f} min, so it was stopped; "
                        f"its last progress line was {last_progress!r}")
@@ -219,7 +228,15 @@ class Run:
         report = json.loads((tdir / "auto-qa" / "report.json").read_text()) if have_report else None
         if problem is None and report is not None and not report_complete(report):
             problem = f"--auto-qa exited {exit_code} before finishing; its report holds {len(report['tests'])} tests"
+        if problem is None and report is not None:
+            differences = report_differences(self.request, report)
+            if differences:
+                problem = "the app's report doesn't match what the run asked for: " + "; ".join(differences)
         return Outcome(report, exit_code, problem)
+
+    @property
+    def auto_qa_timeout_s(self) -> float:
+        return AUTO_QA_TIMEOUT_S * self.request.repeat
 
     def _watch(self, target: Target, sess: Session, screens: "Screens") -> tuple[str, int | None, str]:
         """Follow --auto-qa until it exits. Returns (outcome, exit code, last progress line), the
@@ -266,22 +283,56 @@ class Run:
                 screens.take(sess, f"--auto-qa stalled; stopping the app: {last_tail[:160]}")
                 platform.stop_auto_qa(guest)
                 return "stalled", None, last_tail
-            if now - t0 > AUTO_QA_TIMEOUT_S:
+            if now - t0 > self.auto_qa_timeout_s:
                 log(f"{target.id}: --auto-qa timed out; stopping it")
                 platform.stop_auto_qa(guest)
                 return "timed out", None, last_tail
             time.sleep(POLL_S)
 
 
+def auto_qa_argv(labrador: str, out_dir: str, request: RunRequest) -> list[str]:
+    """The app's command line. The default request adds nothing, so a release is tested with
+    exactly `labrador --auto-qa <out_dir>`, which builds from before the options understand."""
+    return [labrador, "--auto-qa", out_dir] + request.auto_qa_args()
+
+
+def options_refused(options: list[str], app_log: str) -> str:
+    """The problem to record when --auto-qa exited 2 without starting: a usage error, which the
+    app prints on stderr before it creates anything (the contract's section 1). Builds from
+    before the suite options print "unknown option"; newer ones name the value they refused."""
+    lines = app_log.strip().splitlines()
+    last = lines[-1] if lines else ""
+    if "unknown option" in last:
+        return (f"this build does not support the suite options {' '.join(options)}: --auto-qa exited 2, "
+                f"and its log ends {last!r}")
+    return f"--auto-qa refused the options {' '.join(options)} and exited 2; its log ends {last!r}"
+
+
 def report_complete(report: dict) -> bool:
     """Whether --auto-qa finished writing this report. Schema 1 (releases up to 4d60d71)
-    writes report.json once, at the end; schema 2 rewrites it after every test and says."""
+    writes report.json once, at the end; schemas 2 and 3 rewrite it after every test and say."""
     version = report["schema_version"]
     if version == 1:
         return True
-    if version == 2:
+    if version in (2, 3):
         return report["complete"]
     raise ValueError(f"unsupported --auto-qa report schema_version {version}")
+
+
+def report_differences(request: RunRequest, report: dict) -> list[str]:
+    """How the suite the app's report says it ran differs from the one the request asked for
+    (empty when they agree). Only a request that added options is checked: the default
+    request passes none, and builds from before schema 3 can't say what they ran."""
+    if not request.auto_qa_args():
+        return []
+    version = report["schema_version"]
+    if version < 3:
+        return [f"it is a schema {version} report, from a build older than the suite options, "
+                f"so it can't show that it ran {request.describe()}"]
+    asked = {"level": request.level, "selection": None if request.tests is None else list(request.tests),
+             "repeat": request.repeat}
+    return [f"{key} is {report[key]!r} where the request asked for {value!r}"
+            for key, value in asked.items() if report[key] != value]
 
 
 def pull_output(guest, platform, tdir: Path) -> None:
@@ -385,12 +436,23 @@ def close_abandoned_runs() -> None:
     update_index()
 
 
-def run_release(cfg: Config, release: Release, *, target_ids: list[str] | None) -> Run:
-    targets = targets_for(cfg, target_ids)
+def resolve_release(cfg: Config, source: Source) -> Release:
+    if source.kind == "release":
+        return fetch_release(cfg.release_repo, cfg.release_tag if source.ref is None else source.ref)
+    if source.kind == "qa-release":
+        assert source.ref is not None  # Source requires a branch for a QA release
+        return fetch_qa_release(cfg.release_repo, source.ref)
+    raise ValueError(f"unknown source kind {source.kind!r}")
+
+
+def run_release(cfg: Config, request: RunRequest) -> Run:
+    """Test what the request asks for. The release is looked up once the run lock is held, so a
+    request that waited behind another run tests the build that is current when it starts."""
+    targets = targets_for(cfg, None if request.targets is None else list(request.targets))
     with flock(PATHS.run_lock, "run"):
         close_abandoned_runs()
         prune_release_cache()
-        run = Run(cfg, release, targets)
+        run = Run(cfg, request, resolve_release(cfg, request.source), targets)
         run.execute()
         return run
 
@@ -400,8 +462,16 @@ def update_index() -> None:
     for d in sorted(PATHS.results.iterdir(), reverse=True):
         f = d / "run.json"
         if d.is_dir() and f.exists():
-            s = json.loads(f.read_text())
-            runs.append({k: s[k] for k in ("run_id", "status", "result", "started_at", "finished_at")} |
-                        {"commit": s["release"]["commit"], "tag": s["release"]["tag"],
-                         "targets": [{k: t[k] for k in ("id", "result", "counts")} for t in s["targets"]]})
+            runs.append(index_entry(json.loads(f.read_text())))
     write_json(PATHS.results / "index.json", {"runs": runs})
+
+
+def index_entry(s: dict) -> dict:
+    """A run's line in index.json: what the runs list shows without opening its run.json.
+    `full_suite` and `suite` are null for runs recorded before requests existed."""
+    request = None if s["request"] is None else RunRequest.from_json(s["request"])
+    return ({k: s[k] for k in ("run_id", "status", "result", "started_at", "finished_at")} |
+            {"commit": s["release"]["commit"], "tag": s["release"]["tag"],
+             "full_suite": None if request is None else request.full_suite,
+             "suite": None if request is None else request.describe(),
+             "targets": [{k: t[k] for k in ("id", "result", "counts")} for t in s["targets"]]})

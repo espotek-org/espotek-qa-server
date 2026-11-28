@@ -14,6 +14,8 @@ from pathlib import Path
 from flask import Flask, Response, abort, jsonify, render_template, request, send_from_directory
 from werkzeug.utils import safe_join
 
+from ..request import RunRequest
+
 
 def create_app(results_dir: Path) -> Flask:
     app = Flask(__name__)
@@ -75,7 +77,10 @@ def create_app(results_dir: Path) -> Flask:
 
     @app.get("/runs/<run_id>")
     def run(run_id: str):
-        return render_template("run.html", run=load(run_id, "run.json"))
+        summary = load(run_id, "run.json")
+        # null in runs recorded before requests existed, which show nothing about it
+        request = None if summary["request"] is None else RunRequest.from_json(summary["request"])
+        return render_template("run.html", run=summary, request=request)
 
     @app.get("/runs/<run_id>/<target>")
     def target(run_id: str, target: str):

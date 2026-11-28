@@ -67,8 +67,9 @@ def test_report_completeness_by_schema():
     assert report_complete({"schema_version": 1}) is True  # written once, at the end
     assert report_complete({"schema_version": 2, "complete": False}) is False
     assert report_complete({"schema_version": 2, "complete": True}) is True
+    assert report_complete({"schema_version": 3, "complete": False}) is False
     with pytest.raises(ValueError):
-        report_complete({"schema_version": 3})
+        report_complete({"schema_version": 4})
 
 
 def test_a_run_whose_process_died_is_closed(tmp_path: Path, monkeypatch):
@@ -81,7 +82,7 @@ def test_a_run_whose_process_died_is_closed(tmp_path: Path, monkeypatch):
     target = {"id": "linux-deb", "result": None, "counts": None, "message": ""}
     (run / "run.json").write_text(json.dumps({
         "run_id": "r1", "status": "running", "result": None, "started_at": "s", "finished_at": None,
-        "release": {"commit": "c" * 40, "tag": "t"},
+        "release": {"commit": "c" * 40, "tag": "t"}, "request": None,
         "targets": [target | {"status": "running"}, target | {"id": "macos", "status": "pending"}]}))
     runner.close_abandoned_runs()
     s = json.loads((run / "run.json").read_text())

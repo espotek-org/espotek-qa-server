@@ -12,16 +12,46 @@ from pathlib import Path
 from .config import PATHS, load_config, log
 
 
+def add_request_options(p: argparse.ArgumentParser) -> None:
+    """The options that make up a RunRequest, shared by `qa run` and `qa queue add`."""
+    from .platforms.registry import TARGETS
+    from .request import LEVELS, MAX_REPEAT
+
+    source = p.add_mutually_exclusive_group()
+    source.add_argument("--tag", help="release tag (default from config.toml)")
+    source.add_argument("--qa-release", metavar="BRANCH",
+                        help="test the newest successful QA Release run on this branch (e.g. qa/pr470-472) instead "
+                             "of a published release; needs secrets/github-token")
+    p.add_argument("--targets", help=f"comma-separated target ids, of {', '.join(TARGETS)} "
+                                     "(default: every target on a platform config.toml enables)")
+    p.add_argument("--level", default="standard", help=f"the app's suite level, one of {', '.join(LEVELS)} "
+                                                       "(default standard)")
+    p.add_argument("--tests", help="comma-separated test ids, dotted prefixes (hw.gain) or globs (*_831hz); "
+                                   "default every test of the level")
+    p.add_argument("--repeat", type=int, default=1,
+                   help=f"run the selected tests this many times in one session, 1 to {MAX_REPEAT} (default 1)")
+
+
+def request_from_args(p: argparse.ArgumentParser, args: argparse.Namespace, origin: str):
+    """The RunRequest the options describe. A bad value is a usage error (exit 2)."""
+    from .request import RunRequest, Source, parse_tests
+
+    try:
+        source = Source("qa-release", args.qa_release) if args.qa_release is not None else Source("release", args.tag)
+        return RunRequest(source,
+                          targets=None if args.targets is None else tuple(args.targets.split(",")),
+                          level=args.level,
+                          tests=None if args.tests is None else parse_tests(args.tests),
+                          repeat=args.repeat, origin=origin)
+    except ValueError as e:
+        p.error(str(e))
+
+
 def cmd_run(args: argparse.Namespace) -> int:
-    from .release import fetch_qa_release, fetch_release
     from .runner import run_release
 
-    cfg = load_config()
-    if args.qa_release:
-        release = fetch_qa_release(cfg.release_repo, args.qa_release)
-    else:
-        release = fetch_release(cfg.release_repo, args.tag or cfg.release_tag)
-    run = run_release(cfg, release, target_ids=args.targets.split(",") if args.targets else None)
+    request = request_from_args(args.parser, args, "cli")
+    run = run_release(load_config(), request)
     print(run.dir)
     return 0 if run.summary["result"] == "pass" else 1
 
@@ -30,6 +60,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
     """Test the release if it changed since the last tested one (launchd runs this)."""
     from .locks import flock
     from .release import fetch_release
+    from .request import RunRequest, Source
     from .runner import close_abandoned_runs, run_release, write_json
 
     cfg = load_config()
@@ -41,9 +72,10 @@ def cmd_poll(args: argparse.Namespace) -> int:
         log(f"{release.tag} @ {release.commit[:12]} (fingerprint {release.fingerprint}) already tested")
         return 0
     log(f"new release: {release.tag} @ {release.commit[:12]} (fingerprint {release.fingerprint})")
-    run = run_release(cfg, release, target_ids=None)
+    # The run fetches the release again once it holds the run lock, so record what it tested.
+    run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
     PATHS.state.mkdir(parents=True, exist_ok=True)
-    write_json(state_file, {"fingerprint": release.fingerprint, "commit": release.commit, "run_id": run.id,
+    write_json(state_file, {"fingerprint": run.release.fingerprint, "commit": run.release.commit, "run_id": run.id,
                             "result": run.summary["result"]})
     return 0
 
@@ -106,21 +138,13 @@ def cmd_web(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="qa", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("run", help="test a release now")
-    source = p.add_mutually_exclusive_group()
-    source.add_argument("--tag", help="release tag (default from config.toml)")
-    source.add_argument("--qa-release", metavar="BRANCH",
-                        help="test the newest successful QA Release run on this branch (e.g. qa/pr470-472) instead "
-                             "of a published release; needs secrets/github-token")
-    from .platforms.registry import TARGETS
-
-    p.add_argument("--targets", help=f"comma-separated target ids, of {', '.join(TARGETS)} "
-                                     "(default: every target on a platform config.toml enables)")
-    p.set_defaults(fn=cmd_run)
+    add_request_options(p)
+    p.set_defaults(fn=cmd_run, parser=p)
 
     p = sub.add_parser("poll", help="test the release if it changed since the last run")
     p.set_defaults(fn=cmd_poll)
@@ -146,6 +170,9 @@ def main() -> None:
     p.add_argument("--results-dir", required=True)
     p.add_argument("--port", type=int, required=True, help="listens on 127.0.0.1 only; cloudflared fronts it")
     p.set_defaults(fn=cmd_web)
+    return ap
 
-    args = ap.parse_args()
+
+def main() -> None:
+    args = build_parser().parse_args()
     sys.exit(args.fn(args))

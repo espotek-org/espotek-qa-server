@@ -83,7 +83,7 @@ def results(tmp_path: Path) -> Path:
     targets.append({"id": "windows10", "asset": "a", "status": "done", "result": "error", "counts": None,
                     "message": "the tester stopped during this run"})
     write(run / "run.json", {"run_id": "r1", "status": "running", "result": None, "release": RELEASE,
-                             "started_at": "2026-11-28T00:00:00+00:00", "finished_at": None, "targets": targets})
+                             "request": None, "started_at": "2026-11-28T00:00:00+00:00", "finished_at": None, "targets": targets})
     write(tmp_path / "index.json", {"runs": [{
         "run_id": "r1", "status": "running", "result": None, "started_at": "2026-11-28T00:00:00+00:00",
         "finished_at": None, "commit": "c" * 40, "tag": "unified-continuous",

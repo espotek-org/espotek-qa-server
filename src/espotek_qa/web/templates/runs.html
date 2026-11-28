@@ -10,7 +10,8 @@
   {% for r in runs %}
   <tr>
     <td><a class="mono" href="/runs/{{ r.run_id }}">{{ r.run_id }}</a></td>
-    <td><span class="mono">{{ r.tag }}</span> @ <a class="mono" href="https://github.com/espotek-org/labrador/commit/{{ r.commit }}">{{ r.commit[:7] }}</a></td>
+    <td><span class="mono">{{ r.tag }}</span> @ <a class="mono" href="https://github.com/espotek-org/labrador/commit/{{ r.commit }}">{{ r.commit[:7] }}</a>
+      {% if r.full_suite is sameas false %}<div class="muted" style="font-size: .82rem;">partial run: {{ r.suite }}</div>{% endif %}</td>
     <td>{% if r.status != 'done' %}<span class="pill running">running</span>{% else %}<span class="pill {{ r.result }}">{{ r.result }}</span>{% endif %}</td>
     <td>{% for t in r.targets %}
       <a href="/runs/{{ r.run_id }}/{{ t.id }}" class="pill {{ t.result or 'pending' }}" title="{% if t.counts %}{{ t.counts.pass }} passed, {{ t.counts.fail }} failed, {{ t.counts.error }} errors, {{ t.counts.skip }} skipped{% endif %}">{{ t.id }}</a>

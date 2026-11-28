@@ -11,6 +11,10 @@
   published {{ run.release.published_at[:10] }}.
   Started {{ run.started_at.replace('T', ' ') }}{% if run.finished_at %}, finished {{ run.finished_at.replace('T', ' ') }}{% endif %}.
 </p>
+{% if request %}
+<p class="muted">Suite: {{ request.describe() }}{% if not request.full_suite %}, so this is a partial run, and a pass here doesn't mean the release passed its QA{% endif %}.
+  Started {{ {'cli': 'by hand with qa run', 'poll': 'by the release poll', 'web': 'from the queue (this site or qa queue add)'}[request.origin] }}.</p>
+{% endif %}
 
 <h2>Targets</h2>
 <div class="panel scroll"><table>

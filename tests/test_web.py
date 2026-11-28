@@ -14,6 +14,8 @@ def results(tmp_path: Path) -> Path:
         "finished_at": "2026-11-23T09:00:00+00:00", 
         "release": {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-10-22",
                     "assets": {}},
+        "request": {"source": {"kind": "release", "ref": None}, "targets": None, "level": "quick",
+                    "tests": ["hw.gain"], "repeat": 1, "origin": "cli"},
         "targets": [{"id": "linux-deb", "asset": "a.deb", "status": "done", "result": "pass",
                      "counts": {"pass": 1, "fail": 0, "skip": 0, "error": 0}, "message": ""}],
     }))
@@ -53,3 +55,9 @@ def test_files_cannot_escape_the_results_dir(client):
 def test_unknown_run_is_404(client):
     assert client.get("/runs/nope").status_code == 404
     assert client.get("/runs/r1/nope").status_code == 404
+
+
+def test_a_partial_run_says_so(client):
+    page = client.get("/runs/r1").get_data(as_text=True)
+    assert "Suite: quick level, tests hw.gain, so this is a partial run" in page
+    assert "Started by hand with qa run." in page
