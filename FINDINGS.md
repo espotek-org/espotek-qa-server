@@ -960,3 +960,36 @@ KB4490628.
   cloud-init's provisioning with the shared user-data 2 more, and the guest
   renders with "SVGA3D" at OpenGL 4.3 core (Mesa 22.3.6): the golden image was
   ready 11 minutes after starting.
+
+## sshd's default shell on Windows 7 (2026-11-28)
+
+- The first windows7 build stopped at its first file copy: ssh commands
+  worked, but scp hung for half an hour. Win32-OpenSSH 10.0 installs and runs
+  on Windows 7, and sftp-server.exe was on the system PATH, so it wasn't the
+  PATH problem of Win32-OpenSSH #1922. With PowerShell 2.0 as sshd's default
+  shell, scp hung in both modes (SFTP and legacy `scp -O`); with cmd.exe as
+  the default shell both copied a file at once. PowerShell 2.0 also doesn't
+  exit after `-Command` while its stdin is open.
+- So every Windows image's sshd now runs cmd.exe, and the host sends each
+  command as `powershell -NoProfile -NonInteractive -InputFormat None
+  -EncodedCommand <base64>` with stdin closed. Run nested inside a PowerShell
+  default shell, as the images built earlier had, the same command line lost
+  its exit code (`exit 7` came back as 1) and PowerShell 5 wrote progress
+  records to stderr as CLIXML, so the windows10, windows11 and windows10-x86
+  golden images were switched to cmd.exe in place (boot, set the value,
+  re-snapshot; base.json records `sshd_shell_cmd_at`).
+
+## The i386 Linux packages and 32-bit Windows 10 on the tester (2026-11-28)
+
+- On `qa/linux-i386` (the CI change alone, on unified-app without the fix
+  PRs) every Linux target failed the same way, i386 and x86_64 alike, from the
+  missing fixes (half the bulk frames lost behind the hub, iso6 out of step).
+- On `qa/linux-i386-fixes` (the same CI commits on `qa/win-final`), run
+  20261128-023947-961f30a: linux-appimage-i386 95/95, linux-appimage 95/95,
+  linux-deb 100/100; linux-deb-i386 passed every test it reached and aborted
+  in the firmware round trip (`LIBUSB_ERROR_PIPE` on a control transfer, then
+  libusb's assertion `pthread_mutex_destroy(mutex) == 0`), which the x86_64
+  .deb passes; windows10-x86 passed all 104 recorded tests and crashed
+  (0xC0000005) in the firmware round trip after the DFU bootloader never
+  appeared ("no device present"); windows10 104 passed, one sawtooth fail.
+  Linux builds now report their commit; Windows builds still report null.
