@@ -59,6 +59,34 @@ and the next session (iso1) was normal.
   samples". It now measures each input's swing first and fails an input that
   is flat with its level and what should have been there.
 
+### A single-sample spike on CH2 added a cycle to a frequency reading (2026-11-29)
+One start of `hw.transport.iso6.restarts_831hz` read CH2's 831 Hz triangle as
+850.019 Hz (linux-appimage, run 20261128-200948-f7d54e9): 42 cycles counted
+where 41 fit in 50 ms. No frame was lost and the triangle fitted to 1.6 %.
+
+- This board's CH2 carries single-sample spikes: in the 13 ms of that capture
+  that were kept, 23 samples sit two ADC steps (92 mV at gain 4) or more off
+  their neighbours, the largest five steps (0.23 V). CH1 has none of even two
+  steps.
+- The crossing detector behind every frequency (`measure/SignalStats.cpp`)
+  counts a rising crossing of the mid level and re-arms when the signal is
+  below that level less an eighth of its swing, 0.2 V here. One sample was
+  enough, so a 0.23 V dip just after the triangle's slow edge had crossed
+  re-armed it and the next sample counted again.
+- It is the board's noise against how the frequency is counted, and it would
+  have failed about one start in 300, which is one full run in two. The gain
+  tests already avoid the detector for their small signals for this reason.
+- Fix (bot branch `measure-crossings-ignore-single-sample-spikes`): a signal
+  whose last period was at least 10 samples long must be below the re-arm
+  level in two samples running. On the captures of the newest 12 runs the two
+  detectors differ on 34 of 2,220 traces of a driven input: the failing one
+  (12 cycles before, 11 after, where 11.06 fit), CH2 at gain 64 (16 to 37
+  before, 11 to 14 and 29 to 30 after, where 11 or 30 fit), one capture that
+  had lost frames, and idle inputs carrying crosstalk. A lost or repeated USB
+  frame still moves the count by 0.4 %.
+- `labrador-cli measure` uses the same detector, so the server's CLI check on
+  CH2 was exposed to the same thing over its 0.2 s window.
+
 ### A shape limit had no room for the noise an input is allowed (2026-11-29)
 The shape residual limits (sine 6 %, triangle 3 %, sawtooth 9 %, square 14 %)
 were "about twice the worst clean capture", measured on 2 Vpp signals from one
