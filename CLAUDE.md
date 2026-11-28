@@ -224,6 +224,9 @@ labrador repo. The server depends only on this:
   (SHA-2 signing) before VMware Tools. Those three need VMware Tools 12.4.5
   (the last with 32-bit Windows), kept in `cache/vmware-tools-12.4.5`. Every
   guest script and run-time command works in Windows 7's PowerShell 2.0.
+  sshd's default shell in every Windows image is cmd.exe, and the host starts
+  PowerShell itself for each command (`guest.powershell_command`): with
+  PowerShell 2.0 as the default shell, scp hung on Windows 7 (FINDINGS.md).
   `linux-i386` is Debian 12, the newest mainstream distribution with an i386
   installer, built from its netinst ISO with a preseed (see README). There is
   no Windows 11 x86 (Microsoft never released one), and arm64 Linux, arm64

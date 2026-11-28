@@ -83,7 +83,9 @@ on: BIOS instead of UEFI, an IDE disk, an e1000 NIC and a UHCI USB controller,
 and before VMware Tools the build installs the servicing stack and SHA-2 code
 signing updates (KB4490628 and KB4474419, from the Microsoft Update Catalog),
 without which Windows 7 can't check SHA-256 signatures. The guest scripts are
-written for Windows 7's PowerShell 2.0, so all the Windows guests share them.
+written for Windows 7's PowerShell 2.0, so all the Windows guests share them,
+and sshd's default shell is cmd.exe in every Windows guest (the host starts
+PowerShell for each command), since scp hangs with PowerShell 2.0 in that role.
 
 The build boots a patched clone of the ISO that skips "Press any key to boot
 from CD or DVD", installs unattended, then provisions OpenSSH, the
