@@ -157,6 +157,13 @@ the next batch of new tests; that must not happen again.
    `results.noindex/<run-id>/<target>/report.json` (schema 2), which is rewritten
    while the target runs: when it starts, once the session is ready, after the
    install checks, after every 30 s pull of the app's output and at the end.
+   A pull fetches only the output files that are new or have changed
+   (`runner.OutputPull`), and the results directory's name ends in `.noindex`
+   so that Spotlight leaves it alone: until 2026-11-29 every pull swapped in
+   the whole directory, Spotlight indexed it at up to 200% of this two-core
+   host's CPU, and the guests' USB streams lost frames in those seconds
+   (FINDINGS.md). Nothing a run writes while a VM is up belongs in a
+   directory Spotlight indexes.
    It has `complete` (false until the target is finished, with a null
    `result` until then) and `progress` (`phase`, `done`, `total`, the latest
    progress `line`, `updated_at`); `total` is the install checks plus the
@@ -500,7 +507,9 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
   checkout on the tester, `./bootstrap.sh --skip-vms` (it's idempotent);
   from a dev Mac on the tester's LAN, `git archive HEAD | ssh <tester> 'tar
   -x -C ~/git/espotek-qa-server'` and then run bootstrap.sh there. Then run
-  `scripts/check_site.py`. Never copy single files into
+  `scripts/check_site.py`, while no QA run is going: it fetches every link,
+  and the site and the tunnel take a core of the tester between them for
+  those minutes. Never copy single files into
   `/Users/Shared/espotek-qa/app`: until 2026-11-28 that was how changes
   went out, nothing restarted the results site, and for four days it
   served 24 Nov templates.

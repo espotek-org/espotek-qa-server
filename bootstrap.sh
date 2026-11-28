@@ -103,11 +103,6 @@ sudo chown "$ADMIN_USER":staff "$QA_HOME"
 chmod 755 "$QA_HOME"
 # The results directory's name ends in .noindex so that Spotlight doesn't index what a run
 # writes there while a VM needs the CPU (FINDINGS.md, 2026-11-29).
-# One-time move for the tester set up before that; removed once it has run there.
-if [ -d "$QA_HOME/results" ] && [ ! -e "$QA_HOME/results.noindex" ]; then
-  mv "$QA_HOME/results" "$QA_HOME/results.noindex"
-  echo "moved $QA_HOME/results to $QA_HOME/results.noindex"
-fi
 mkdir -p "$QA_HOME"/{app,python,results.noindex,state,logs,cache,work,requests}
 mkdir -p -m 700 "$QA_HOME"/{secrets,ssh,vms}
 chmod 755 "$QA_HOME"/{app,python,results.noindex,state,logs,cache,work,requests}

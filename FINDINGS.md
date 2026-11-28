@@ -895,6 +895,77 @@ server waits 120 s for `progress.log` and records "this build doesn't support
 - Windows 11 Setup reached 11% two minutes into the install; under QEMU it
   never finished.
 
+## The tester's own output set Spotlight on the host, and the guests' streams lost frames (2026-11-29)
+
+A standard run on the newest suite (20261128-121254-5cafb9b) passed linux-deb
+only because a VM is allowed seven interrupted soak windows: iso6 lost 772 to
+2,840 frames in each of five one-minute windows before a clean one.
+linux-appimage then failed `hw.transport.iso6.restarts_831hz` on four spoilt
+captures in a row. Three hours earlier (run 20261128-091646-1976bff)
+linux-deb's iso6 soak had been clean at the first try.
+
+- The host was the cause. A log of the host's CPU once a second
+  (`ps`, summed for Spotlight's `mds`, `mds_stores` and `mdworker`) showed
+  Spotlight at a mean of 20.7% of a core while linux-appimage ran, at 30% or
+  more in 341 of 1,019 seconds and peaking at 176%, on a host with two cores
+  and a VM that uses one to one and a half of them.
+- What Spotlight was indexing was the QA's own output. It had 14,424 of the
+  results' PNGs in its index. Every 30 s the runner copied the guest's whole
+  output directory (150 to 250 files and up to 21 MB by the time of the
+  soaks) and swapped it for the last copy, which made every file new again.
+- Measured directly: copying one run's 254 output files into a plain
+  directory under the QA home put Spotlight at 84 to 206% for seven seconds
+  and indexed all 138 PNGs. The same copy into a directory whose name ends
+  in `.noindex` moved it to 20% for one second and indexed nothing.
+- The losses line up with the bursts to the second, three times: a
+  one-minute iso6 stream in the Linux VM with every tester activity beside
+  it lost 889 frames starting at 29.1 s, the second Spotlight reached 171%;
+  the two soak intervals of linux-appimage that lost the most frames (1,990
+  and 744) had the highest peaks (230 and 193%); and a quick run's
+  `hw.siggen.ch2.triangle_831hz` failed on four spoilt captures in the eight
+  seconds after the run's first pull, with Spotlight at 23 to 78%.
+- No single tester activity does it alone. In the same VM a one-minute iso6
+  stream through `labrador-cli` lost nothing with the runner's status polls
+  beside it, or its pulls (into a temporary directory, which Spotlight
+  ignores), or a screendump every 20 s, or the app's window open and
+  rendering, or the window with each of those in turn
+  (`~/qa-bot/soak_suspects.py` on the tester, two sessions).
+- A burst of only 23 to 78% was enough once, so it is probably not the CPU
+  alone; Spotlight's store also flushes to disk. That part is not measured.
+
+What changed in the tester:
+
+- A pull fetches only the files that are new or have changed
+  (`runner.OutputPull`): the guest's snapshot command lists the copy it made
+  (size and modification time per file), and the host fetches the files
+  whose line changed through one sftp batch, the report last. During a soak
+  that is the progress log. With the results still in a plain directory,
+  Spotlight's mean while a Linux target ran fell from 20.7% to 4.0%, with
+  10 seconds at 30% or more in 183.
+- The results live in `results.noindex`. With both changes Spotlight's mean
+  while a Linux target ran was 0.4%, with one second at 30% or more in 227,
+  and its index of the results is empty. That quick run of linux-deb passed
+  42 of 42 without one capture taken again (run 20261128-135715-08ce63a).
+- Turning Spotlight's indexing off for the whole Mac (`sudo mdutil -a -i
+  off`) would also do it. It was not done: it changes the Mac beyond the QA's
+  own files, and that is the owner's decision.
+
+Other things the same log showed on the host, none of them changed:
+
+- `scripts/check_site.py` fetches every link of the live site, and for those
+  minutes the site's Python and `cloudflared` take about half a core each.
+  Run it when no QA run is going.
+- The News widget of the console account (`NewsToday2`) and `photoanalysisd`
+  each took 50 to 95% of a core for a second or two, a few times an hour.
+- Attaching the release's DMG for the board check sets `XProtectService` and
+  `syspolicyd` to 60 to 90% for a few seconds. No VM runs at that point.
+
+Windows 7's PowerShell 2.0 wraps what the pipeline prints at 79 characters
+when its output is redirected. It cut the new listing's long paths in two,
+and had been putting line breaks into the progress line the live report
+shows for Windows 7. The listing, the progress line and the CLI checks' file
+reads now go through `[Console]::Out`, which doesn't wrap.
+
 ## The tester itself (2026-11-26)
 
 - `hdiutil detach` right after the DMG's `labrador-cli` exited failed once
