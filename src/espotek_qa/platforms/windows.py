@@ -57,17 +57,24 @@ VMWARE_TOOLS_BUNDLED = FUSION_LIB / "isoimages" / "x86_x64"
 VMWARE_TOOLS_1245_URL = "https://packages.vmware.com/tools/releases/12.4.5/windows/VMware-tools-windows-12.4.5-23787635.iso"
 # A fresh Windows 7 SP1 can't verify SHA-256 signatures, which VMware Tools 12.4.5 and the
 # app's driver packages need: the servicing stack update KB4490628 and the SHA-2 update
-# KB4474419, from the Microsoft Update Catalog (whose file names carry their SHA-1).
-WINDOWS7_UPDATE_URL = "https://catalog.s.download.windowsupdate.com/c/msdownload/update/software/secu/"
+# KB4474419. VMware Tools' VGAuthService also needs the Universal C Runtime, KB3118401 (which
+# replaced KB2999226 in the catalog); without it the service never starts and the whole Tools
+# install rolls back (Error 1920). All from the Microsoft Update Catalog, whose file names
+# carry their SHA-1.
+WINDOWS7_UPDATE_URL = "https://catalog.s.download.windowsupdate.com/"
 WINDOWS7_UPDATES = {
-    "x64": [("2019/03/windows6.1-kb4490628-x64_d3de52d6987f7c8bdc2c015dca69eac96047c76e.msu",
+    "x64": [("c/msdownload/update/software/secu/2019/03/windows6.1-kb4490628-x64_d3de52d6987f7c8bdc2c015dca69eac96047c76e.msu",
              "8075f6d889bcb27be6f52ed47081675e5bb8a5390f2f5bfe4ec27a2bb70cbf5e"),
-            ("2019/09/windows6.1-kb4474419-v3-x64_b5614c6cea5cb4e198717789633dca16308ef79c.msu",
-             "99312df792b376f02e25607d2eb3355725c47d124d8da253193195515fe90213")],
-    "x86": [("2019/03/windows6.1-kb4490628-x86_3cdb3df55b9cd7ef7fcb24fc4e237ea287ad0992.msu",
+            ("c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x64_b5614c6cea5cb4e198717789633dca16308ef79c.msu",
+             "99312df792b376f02e25607d2eb3355725c47d124d8da253193195515fe90213"),
+            ("d/msdownload/update/software/updt/2016/02/windows6.1-kb3118401-x64_99153d75ee4d103a429464cdd9c63ef4e4957140.msu",
+             "145623e0b85037b90e1ef5c45aee1aaa4120c4d12a388d94c48cfbb083e914e4")],
+    "x86": [("c/msdownload/update/software/secu/2019/03/windows6.1-kb4490628-x86_3cdb3df55b9cd7ef7fcb24fc4e237ea287ad0992.msu",
              "b86849fda570f906012992a033f6342373c00a3b3ec0089780eabb084a9a0182"),
-            ("2019/09/windows6.1-kb4474419-v3-x86_0f687d50402790f340087c576886501b3223bec6.msu",
-             "8cf49fc7ac61e0b217859313a96337b149ab41b3307eb0d9529615142ea34c6c")],
+            ("c/msdownload/update/software/secu/2019/09/windows6.1-kb4474419-v3-x86_0f687d50402790f340087c576886501b3223bec6.msu",
+             "8cf49fc7ac61e0b217859313a96337b149ab41b3307eb0d9529615142ea34c6c"),
+            ("c/msdownload/update/software/updt/2016/02/windows6.1-kb3118401-x86_db0267a39805ae9e98f037a5f6ada5b34fa7bdb2.msu",
+             "46af0fb4eb4452b03790887950add4590f0754657760940f6daefdf7eee1003f")],
 }
 VMWARE_GPU = "VMware SVGA 3D"
 # The machine field of each exe's PE header, as the guest prints it
@@ -493,9 +500,10 @@ class WindowsPlatform:
         g.wait_ssh(900, alive=vm.running)
 
     def _install_sha2_updates(self, g: Guest, vm: Vm, workdir: Path) -> None:
-        """Windows 7: the servicing stack update, then the SHA-2 code signing update, each
-        followed by a reboot (Microsoft asks for one before any further update), so
-        SHA-256-signed installers and drivers (VMware Tools 12.4.5, the app's) are accepted."""
+        """Windows 7: the servicing stack update, the SHA-2 code signing update and the
+        Universal C Runtime, each followed by a reboot (Microsoft asks for one before any
+        further update), so SHA-256-signed installers and drivers (VMware Tools 12.4.5, the
+        app's) are accepted and VMware Tools' services run."""
         g.put(GUEST_FILES / "install-updates.ps1", "/C:/qa/install-updates.ps1")
         for path, sha in WINDOWS7_UPDATES[self.version.arch]:
             name = path.rsplit("/", 1)[1]
