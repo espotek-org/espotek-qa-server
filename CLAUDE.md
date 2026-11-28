@@ -25,6 +25,40 @@ whose `Origin` names another site gets 403. It sends `noindex` and a
 `robots.txt` that disallows everything, because it is served from a slow
 MacBook.
 
+## What the QA is for (owner, 2026-11-28)
+
+The QA looks for faults in the software and firmware that would affect every
+Labrador board. It is not there to measure the particular board that happens
+to be connected to the tester.
+
+- One board stays plugged into the tester for the long term.
+- QA runs are started in response to changes such as pull requests and
+  releases: the poll tests each new release, and a branch or pull request is
+  tested by pushing it as `qa/<name>` and queueing it (the results site, `qa
+  queue add` or `qa run --qa-release`).
+
+What follows from that for anyone writing or changing tests here (the agents'
+reading of the owner's intention, not his words):
+
+- A test judges what the software and firmware are responsible for: that the
+  stream arrives whole and in step, that frequencies, timing and trigger
+  placement are right, that shapes and levels are what was asked for within
+  what any healthy, uncalibrated board delivers, and that installs, drivers
+  and firmware updates work.
+- Limits allow for the spread between boards. They are never narrowed to the
+  figures this board happens to give, and no test pins a reading to this
+  board's own value.
+- When a test fails, the first question is whose fault it is. A software or
+  firmware fault follows the build, the transport or the platform. This
+  board's quirks and its surroundings (CH2 picking up the router's Wi-Fi
+  beacon, the USB hub in the dock) look the same on every build. That second
+  kind is not a release failure. It is dealt with in how the test measures (a
+  statistic the disturbance can't move, a capture taken again) or written
+  down in FINDINGS.md, and the limit is not bent to fit this board.
+- Swapping the board is the owner's call. Before suggesting it, show that the
+  fault follows the board and not the build, the platform or the board's
+  surroundings.
+
 ## HARD CONSTRAINT: waveform tests MUST run at exactly 831 Hz (owner, 2026-11-28)
 
 This is not a guideline, and it is not up for reinterpretation when tests are
