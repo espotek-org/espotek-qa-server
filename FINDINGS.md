@@ -137,7 +137,10 @@ same transport, in a new session, passed, as did all eight restarts after it.
   `spawned`. After that nothing handled events (the stall), and the teardown
   freed 112 transfers still in flight (the access violation). Held transfers
   now stay counted as armed. Seen once in 94 restarts; not reproducible on
-  demand.
+  demand. With both fixes (`qa/suite-next` at dbdde69, run
+  20261129-044052-dbdde69) the same 30 rounds passed again: 50 of 300
+  sessions restarted, once each, all 50 realigned, and in no session did the
+  polling thread finish before the teardown.
 - Still there: a first start with endpoint 0 that far ahead costs one restart
   (about half a second), and that VM starts so in 6 to 15 % of iso6 sessions.
 - Windows 7's iso6 trouble is not this. Of its 77 dumps from streams that
