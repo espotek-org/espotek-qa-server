@@ -59,6 +59,29 @@ reading of the owner's intention, not his words):
   fault follows the board and not the build, the platform or the board's
   surroundings.
 
+### Start-of-stream glitches are acceptable, mid-stream faults are not (owner, 2026-11-29)
+
+The owner had explained this before and had to say it again: "Short lived
+glitches at the start of the stream are OK, we just don't want midstream
+stuff." And, the same day, about fixing one: "if you can clean the startup
+glitches it wouldn't hurt. Just don't throw too much resources at it."
+
+What follows from that (the agents' reading, not his words):
+
+- A fault is something wrong in a stream that is running: frames lost,
+  corrupt or out of step, a wrong frequency or level, a channel that stays
+  wrong. So is a stream that never comes right after it is started.
+- A disturbance in the first frames after a stream starts or after the mode,
+  gain or transport changes, which clears by itself, is not a fault. It does
+  not fail a release and no test judges it: the suite waits for the stream
+  to settle (`SETTLE_S`, half a second) before it captures.
+- Before spending time on a finding, say which of the two it is. A
+  start-of-stream glitch is worth fixing when the fix is small and cheap to
+  check, and is not worth a long investigation, a string of runs or a risky
+  change.
+- This is not a licence to retry until something passes. A stream that is
+  still wrong after it has settled is a mid-stream fault, however it began.
+
 ## HARD CONSTRAINT: waveform tests MUST run at exactly 831 Hz (owner, 2026-11-28)
 
 This is not a guideline, and it is not up for reinterpretation when tests are
