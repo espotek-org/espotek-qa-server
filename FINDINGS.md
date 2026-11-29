@@ -543,7 +543,8 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   Both golden images still carry that driver from the in-place update of
   28 Nov (`~/qa-bot/win7_add_xhci.py`); with no xHCI controller in the VM it
   is not loaded. The Windows 7 platforms stay out of the tester's `[run]
-  platforms` until the owner decides what Windows 7 should be held to.
+  platforms`. The owner parked Windows 7 on 2026-11-29 ("If Windows 7 is
+  too hard we can just park it for now").
   The first try of that in-place update on windows7-x86 stopped at the
   reboot: both packages had installed, but the guest kept answering ssh for
   ten minutes after `Restart-Computer -Force`. The second try, unchanged,

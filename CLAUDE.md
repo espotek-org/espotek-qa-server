@@ -336,8 +336,11 @@ labrador repo. The server depends only on this:
   driver (tried for a day, then removed) bulk is clean and both isochronous
   transports lose four frames in five. It is each virtual controller with
   the driver Windows 7 has for it (FINDINGS.md), so a Windows 7 stream
-  failure is not a release failure, and the two platforms stay out of
-  `[run] platforms` until the owner decides what to hold Windows 7 to. Those three need VMware Tools 12.4.5
+  failure is not a release failure. **Windows 7 is parked** (owner,
+  2026-11-29: "If Windows 7 is too hard we can just park it for now"): the
+  two platforms stay built and can be run by hand, they stay out of `[run]
+  platforms`, and nobody spends time on making them pass until the owner
+  takes it up again. Those three need VMware Tools 12.4.5
   (the last with 32-bit Windows), kept in `cache/vmware-tools-12.4.5`. Every
   guest script and run-time command works in Windows 7's PowerShell 2.0.
   sshd's default shell in every Windows image is cmd.exe, and the host starts
