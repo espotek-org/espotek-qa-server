@@ -98,29 +98,47 @@ and the next session (iso1) was normal. Seen once in 158 runs of that test.
 - The suite used to turn the capture into the error "no upright square fits
   the samples". It now measures each input's swing first and fails an input
   that is flat with its level and what should have been there.
-- A fix was tried and is not proposed. Firmware with a
-  `tiny_dma_flush()` that stops each channel, waits until it has stopped and
-  only then resets it, with interrupts off for those cycles (bot branch
-  `firmware-dma-rebuild-reset`, kept local; QA branch `qa/fw-000e`, the image
-  renumbered 0x000E and built with avr-gcc 12.5.0, which rebuilds the
-  0x000D image byte for byte):
-  - The short-lived fault did not appear in 768 rounds with it (168 with a
-    test build, 600 with the image CI bundled), against 17 in 2,000 without.
-    By chance that happens about once in 700 tries.
-  - One of those 768 rounds ended with SG2 stopped. After the last mode set
-    of the session start its output dipped to the level of the old "off"
-    table and then sat at about 2.0 V for the rest of the session, so CH2
-    read a DC level where the triangle should have been (a real one: it
-    flickers over five codes). No round of the 2,000 without the change did
-    that, and no recorded QA run has. One event cannot be pinned on the
-    change, and I found no way for the change to cause it, but it is a fault
-    in a running stream, which matters more than the one being fixed, and it
-    is in the code that runs straight after the function that was changed.
-  - A narrower change is the obvious next thing to try and has not been:
-    give channel 1 the same second reset before its set-up that channel 0
-    already has in `tiny_dma_set_mode_X()`, and leave `tiny_dma_flush()` and
-    the generators' channels alone. Checking it costs a CI build and about
-    25 minutes of rounds on the tester (`dma_fix_verify.py`).
+- A fix exists and has been soak-tested; its PR is not open yet (that
+  needs the owner's word). Firmware with a `tiny_dma_flush()` that stops
+  each channel, waits until it has stopped and only then resets it, with
+  interrupts off for those cycles (bot branch `firmware-dma-rebuild-reset`,
+  kept local; QA branch `qa/fw-000e`, the image renumbered 0x000E and built
+  with avr-gcc 12.5.0, which rebuilds the 0x000D image byte for byte). All
+  rounds are the ones `flat_ch2_hunt.py` runs, counted with one rule
+  (a CH1 or CH2 half constant for two or more frames after the first):
+
+  | Firmware | Rounds | Starts with a constant half | Wrong after settling |
+  |---|---|---|---|
+  | 0x000D | 2,000 | 18 (17 on CH2, 1 on CH1 for 55 frames) | 0 |
+  | with the fix | 3,268 | 2 | 1 |
+
+  - The 3,268 are 168 with a test build, 600 with the image CI bundled, and
+    a soak of 2,500 more on that image (owner's request, 2026-11-29).
+  - The one "wrong after settling" was round 598 of the 600: SG2 stopped.
+    After the last mode set of the session start its output dipped to the
+    level of the old "off" table and then sat at about 2.0 V, so CH2 read a
+    DC level where the triangle should have been (a real one: it flickers
+    over five codes). It did not come back in the 2,500 rounds of the soak,
+    and it never happened in the 2,000 without the change or in a recorded
+    QA run. It cannot be pinned on the change and cannot be ruled out; with
+    more rounds on the fix's side, a single event there is also where a
+    rare fault unrelated to the change would most likely land.
+  - The two starts the fix still had: CH1's half at 28 (the same control
+    register) for five frames after a waveform's mode set, and CH2's half
+    at one stale value for two frames while the session start passed
+    through the one-channel mode. So the fix removes the common way into a
+    half-set-up channel and not every way.
+  - The suite at the `thorough` level on `qa/fw-000e` (run
+    20261129-113911-06d1bea) passed on linux-deb, windows10 and macos: five
+    clean 60 s windows in every transport's soak and the firmware round
+    trip on 0x000E. windows10 had two interrupted soak windows first (bulk:
+    287 frames lost; iso6: a window copy that fell behind), as that VM also
+    has on 0x000D (1 window in 16 over the two days before, 2 in 17 here);
+    the fix's code does not run during a soak.
+  - A narrower change was not tried: give channel 1 the same second reset
+    before its set-up that channel 0 already has in
+    `tiny_dma_set_mode_X()`, and leave `tiny_dma_flush()` and the
+    generators' channels alone.
 - One more thing the dumps show, which is start-of-stream and harmless:
   between a single-channel mode request reconfiguring the ADC (in the USB
   interrupt) and the main loop rebuilding the DMA, channel 1 goes on copying

@@ -551,9 +551,11 @@ labrador repo. The server depends only on this:
   DMA channels are rebuilt switches CH2's channel on before its source
   address is written, so the CH2 half of each frame was a copy of the ADC's
   control register. In a five-frame form it shows at about 1 bulk session in
-  120 that follows an iso6 session. A firmware fix removed that form in 768
-  rounds but one of those rounds ended with SG2 stopped, so it is not
-  proposed; FINDINGS.md has the evidence and the narrower change to try next.
+  120 that follows an iso6 session. A firmware fix (0x000E, QA branch
+  `qa/fw-000e`) cut that from 18 starts in 2,000 to 2 in 3,268 and passed a
+  thorough-level run and a 2,500-round soak; one earlier round with it ended
+  with SG2 stopped and that did not recur. Its PR is not open: opening it
+  needs the owner's word. FINDINGS.md has the evidence.
 
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,
