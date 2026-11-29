@@ -105,10 +105,19 @@ same transport, in a new session, passed, as did all eight restarts after it.
   in one session, and 8 realigned. With it (run 20261129-033628-0d28269): 30
   rounds of 30 passed; 46 of 300 sessions restarted, 47 times in all and
   never more than twice, and all 46 realigned.
+- The crash in that run was a second fault, a race in the restart itself
+  (fixed in the same PR). `hold_for_resync()` counted each transfer it held
+  as retired, so the count the polling thread's loop waits on stood at zero
+  from the last one being held until all were submitted again; and the
+  callbacks run on whichever thread is handling libusb's events, which is the
+  caller's while it is inside a synchronous control transfer. The crashed
+  session's log has `iso_polling_function thread finished` straight after
+  `spawned`. After that nothing handled events (the stall), and the teardown
+  freed 112 transfers still in flight (the access violation). Held transfers
+  now stay counted as armed. Seen once in 94 restarts; not reproducible on
+  demand.
 - Still there: a first start with endpoint 0 that far ahead costs one restart
   (about half a second), and that VM starts so in 6 to 15 % of iso6 sessions.
-  And the crash in the teardown of a session caught in the restart loop is
-  not explained; with the fix the loop does not happen.
 - Windows 7's iso6 trouble is not this. Of its 77 dumps from streams that
   began with empty packets, 9 line up when counted from the first data.
 
