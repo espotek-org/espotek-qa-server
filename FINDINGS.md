@@ -36,28 +36,50 @@ flashed it back.
   it the same test succeeded 3 times of 3, and 40 round trips passed (run
   20261128-193737-f7d54e9).
 
-### A fresh bulk session once started with CH2 flat at the top of its range (2026-11-29)
+### A fresh bulk session once started with CH2 at one constant value (2026-11-29)
 In run 20261128-144654-08ce63a, linux-appimage's `hw.transport.bulk.measure`
 opened a new session on bulk and its first capture had CH1 right (2239.7 Hz,
 levels and shape in limits) and CH2 at 2.9434 V in every one of the 5,000
-samples kept, which is the scope's top code at that gain. No frame was lost,
-and the next session (iso1) was normal.
+samples kept. No frame was lost, and the next session (iso1) was normal.
 
-- Either SG2's output sat at its top for that window, or the board was
-  streaming one channel while the host read two, which would leave the CH2
-  half of each frame at a filler value. The capture can't tell which, and the
-  test took only the one capture.
-- The app's window has a watchdog for captures that come up flat
-  (`App.cpp`, "uninitialised-state suspicion"), which resets USB and tries
-  again. `--auto-qa`'s hardware tests and `labrador-cli` go through
-  `DeviceSession` and have no such thing, so they see what a `labrador-cli
-  measure` would return.
-- Seen once in about 13,500 recorded test results, so there is no rate for it
-  and no explanation. It is a fault of the firmware or librador, not of the
-  loopback, and it is not fixed.
+- 2.9434 V is ADC code 28 at gain 4, a mid-range code (the top code, 127,
+  would read 7.5 V), and it is above the 0.8 to 2.3 V triangle SG2 had been
+  asked for. So it is neither a clipped input nor a held sample of that wave.
+- It was not a voltage at all. Every capture of a real DC level on this
+  board dithers between two or three codes (the DC level tests at 0.25, 1 and
+  3 V, and both parked-input noise captures, 5,000 samples each), and this one
+  has a single code 5,000 times. The CH2 half of each frame held a stale
+  byte, so the generator and the loopback are not where to look.
+- In the firmware's two-channel mode the DMA channel that fills the CH2 half
+  copies the ADC's CH2 result register every time CH1 finishes a conversion
+  (`tiny_dma_set_mode_2`, trigger `ADCA_CH0`). If the ADC is sweeping without
+  CH2 (`tiny_adc_setup(0, ...)`, which every single-channel mode request
+  sets) that register never changes and the copy is one value for ever. The
+  ADC is set up at once in the USB interrupt and the DMA mode later in the
+  main loop, and a waveform of a new length or a transport change asks for
+  the mode the board is in to be applied again, so the two can in principle
+  end up from different requests. Reading the code did not produce the
+  sequence that does it: librador sends gain (as mode 0), then mode 2, then
+  both waveforms, and that order ends right.
+- What was particular about that start: it was the first bulk session after
+  the main iso6 session, whose last test leaves SG1 at DC (a 16-sample
+  table) and SG2 off (512 samples), so the transport and both table lengths
+  change in the same few milliseconds. That test has run 158 times in the
+  recorded runs and all bulk sessions together about 640 times, with this
+  one failure.
+- Every bulk frame's header carries the mode the firmware is in and where
+  its two ADC DMA channels are (`main_aio_bulk_send`, bytes 7 to 16), and
+  the iso metas carry the mode. librador reads neither, so a board in
+  another mode than the one asked for goes unnoticed.
+- The app's window has a watchdog for flat captures (`App.cpp`,
+  "uninitialised-state suspicion"), but it acts only when both inputs are
+  flat. `--auto-qa`'s hardware tests and `labrador-cli` have none.
 - The suite used to turn it into the error "no upright square fits the
   samples". It now measures each input's swing first and fails an input that
   is flat with its level and what should have been there.
+- Not explained and not fixed. `flat_ch2_hunt.py` (a scratch tool on the
+  tester) repeats that change of session with `labrador-cli` and records the
+  mode stamps of every frame; its result is below when there is one.
 
 ### An iso6 stream that never lined up, on 32-bit Windows 10 (2026-11-29)
 The second full run on the final build failed one test: windows10-x86's
