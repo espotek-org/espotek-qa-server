@@ -75,9 +75,42 @@ same transport, in a new session, passed, as did all eight restarts after it.
   starts (50 or more failed searches) turn up on every platform, 7 in the 425
   iso6 sessions of the newest runs outside Windows 7, and all but this one
   recovered inside a capture or two (`~/qa-bot/iso6_starts.py`).
-- It is a fault of the app, the test is right to fail on it, and it is not
-  fixed. At one unrecovered start in about 400, a full run of eight targets
-  (some 110 iso6 starts) will meet it about once in four runs.
+- On the run's page the failed test's plots show it as discontinuities (the
+  owner's observation): every jump in the capture sits on a 125-sample
+  boundary, where one endpoint's slice of the frame meets the next, sample
+  125 of every frame on CH1 and samples 125 and 375 on CH2. Endpoint 0's
+  third of each frame comes from another frame than the rest. No passing
+  capture of that target has a jump pattern on those boundaries.
+- The cause is in the session's diagnostic dumps (the per-packet checksum of
+  each endpoint, and the metas). The data is intact: a search with a wider
+  reach, run offline, finds an alignment that explains the metas in 46 of the
+  63 dumps, and in every one endpoint 0 is 17 to 19 frames from the other
+  five, where `realign_iso6()` reaches 16.
+  - At the first start no packet was empty and endpoint 0 was 16 to 19
+    frames ahead: its first transfer had run that long before the others
+    started (16 ms is one tick of Windows' default timer).
+  - After each restart every endpoint began with empty packets, endpoint 0
+    with 15 to 18 more or fewer than the others, while the first packets with
+    data arrived within a frame or two of each other on all six. librador
+    counted the empty ones as frames, which put endpoint 0 17 to 19 frames
+    out again, so every restart ended in another.
+- Fix (bot PR #495, on top of #485): each data endpoint and the meta endpoint
+  count from their first packet that carries something. On the dumps, the 43
+  restarted streams with a known alignment then lie 0 or 1 frame apart.
+- Measured on windows10-x86 with `--tests hw.transport.iso6.restarts_831hz
+  --repeat 30` (nine iso6 sessions a round). Without the fix (run
+  20261129-030625-1460586): rounds 4 and 8 failed and in round 16 the stream
+  stalled and labrador.exe crashed (0xC0000005) while tearing the session
+  down; 10 of 158 sessions restarted their transfers, 47 times in all and 23
+  in one session, and 8 realigned. With it (run 20261129-033628-0d28269): 30
+  rounds of 30 passed; 46 of 300 sessions restarted, 47 times in all and
+  never more than twice, and all 46 realigned.
+- Still there: a first start with endpoint 0 that far ahead costs one restart
+  (about half a second), and that VM starts so in 6 to 15 % of iso6 sessions.
+  And the crash in the teardown of a session caught in the restart loop is
+  not explained; with the fix the loop does not happen.
+- Windows 7's iso6 trouble is not this. Of its 77 dumps from streams that
+  began with empty packets, 9 line up when counted from the first data.
 
 ### A single-sample spike on CH2 added a cycle to a frequency reading (2026-11-29)
 One start of `hw.transport.iso6.restarts_831hz` read CH2's 831 Hz triangle as
