@@ -546,9 +546,14 @@ labrador repo. The server depends only on this:
   windows10-x86, which is what #495 fixes. With #495 as well (dbdde69) they
   passed again, with no capture retaken (20261129-052426-dbdde69). Still
   open: Windows 7 does not pass in the tester's VMs and is parked, and one
-  capture came up with CH2 at one constant value at the start of a bulk
-  session, seen once in 158 runs of that test and not explained
-  (FINDINGS.md has what has been ruled out).
+  capture had CH2 at one constant value for a whole bulk session, seen once
+  in 158 runs of that test. That one is a firmware fault: a race when the
+  DMA channels are rebuilt switches CH2's channel on before its source
+  address is written, so the CH2 half of each frame was a copy of the ADC's
+  control register. In a five-frame form it shows at about 1 bulk session in
+  120 that follows an iso6 session. A firmware fix removed that form in 768
+  rounds but one of those rounds ended with SG2 stopped, so it is not
+  proposed; FINDINGS.md has the evidence and the narrower change to try next.
 
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,

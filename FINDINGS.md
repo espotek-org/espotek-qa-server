@@ -36,57 +36,101 @@ flashed it back.
   it the same test succeeded 3 times of 3, and 40 round trips passed (run
   20261128-193737-f7d54e9).
 
-### A fresh bulk session once started with CH2 at one constant value (2026-11-29)
+### A bulk session whose CH2 was a copy of the ADC's control register (2026-11-29)
 In run 20261128-144654-08ce63a, linux-appimage's `hw.transport.bulk.measure`
-opened a new session on bulk and its first capture had CH1 right (2239.7 Hz,
-levels and shape in limits) and CH2 at 2.9434 V in every one of the 5,000
-samples kept. No frame was lost, and the next session (iso1) was normal.
+opened a new session on bulk and its capture, half a second after the scope
+was configured, had CH1 right (2239.7 Hz, levels and shape in limits) and
+CH2 at 2.9434 V in every one of the 5,000 samples kept. No frame was lost,
+and the next session (iso1) was normal. Seen once in 158 runs of that test.
 
-- 2.9434 V is ADC code 28 at gain 4, a mid-range code (the top code, 127,
-  would read 7.5 V), and it is above the 0.8 to 2.3 V triangle SG2 had been
-  asked for. So it is neither a clipped input nor a held sample of that wave.
-- It was not a voltage at all. Every capture of a real DC level on this
-  board dithers between two or three codes (the DC level tests at 0.25, 1 and
-  3 V, and both parked-input noise captures, 5,000 samples each), and this one
-  has a single code 5,000 times. The CH2 half of each frame held a stale
-  byte, so the generator and the loopback are not where to look.
-- In the firmware's two-channel mode the DMA channel that fills the CH2 half
-  copies the ADC's CH2 result register every time CH1 finishes a conversion
-  (`tiny_dma_set_mode_2`, trigger `ADCA_CH0`). If the ADC is sweeping without
-  CH2 (`tiny_adc_setup(0, ...)`, which every single-channel mode request
-  sets) that register never changes and the copy is one value for ever. The
-  ADC is set up at once in the USB interrupt and the DMA mode later in the
-  main loop, and a waveform of a new length or a transport change asks for
-  the mode the board is in to be applied again, so the two can in principle
-  end up from different requests. Reading the code did not produce the
-  sequence that does it: librador sends gain (as mode 0), then mode 2, then
-  both waveforms, and that order ends right.
-- What was particular about that start: it was the first bulk session after
-  the main iso6 session, whose last test leaves SG1 at DC (a 16-sample
-  table) and SG2 off (512 samples), so the transport and both table lengths
-  change in the same few milliseconds. That test has run 158 times in the
-  recorded runs and all bulk sessions together about 640 times, with this
-  one failure.
+- It was not a voltage. 2.9434 V is ADC code 28 at gain 4, above the 0.8 to
+  2.3 V triangle SG2 was making, and every capture of a real DC level on this
+  board flickers between two or three codes where this one has a single code
+  5,000 times. The CH2 half of each frame held a byte that nothing was
+  measuring.
+- 28 is the ADC's own control register. In the two-channel mode
+  `ADCA.CTRLB` is free-running, 8-bit, signed: 0x1C, at address 0x0201. The
+  DMA channel that fills the CH2 half (channel 1) is meant to copy
+  `ADCA.CH2.RESL`, at 0x0234. Its source address had the right high byte
+  and a wrong low byte, which is what a source address written while the
+  channel is live looks like.
+- Four other stale sources were tried with test firmware and none reads a
+  steady 28: CH2's ADC channel left in its reset state reads 25 and 26
+  (a tenth of the supply), the power supply's feedback channel 33 and 34 (42
+  at 6 V, 56 at 8 V), the channel the firmware never sets up 55 to 62, and
+  an ADC sweeping without CH2 a steady 0 (`ch2_internal_probe.py`,
+  `ch2_source_probe.py`).
+- The same fault in a short-lived form shows up at about 1 in 120 bulk
+  sessions that follow an iso6 session, which is where the capture above
+  happened (the suite's bulk tests come straight after its iso6 main
+  session). `flat_ch2_hunt.py` repeats that change of session with
+  `labrador-cli` and scans librador's raw dump of the bulk stream: in 15 of
+  1,500 rounds (and 2 of 500 in a second run) the CH2 half of frames 1 to 5
+  was 0xFF, whatever level CH2 was at, and the firmware's own snapshot in
+  each frame header had DMA channel 1 a different distance through its
+  block from channel 0 (88 bytes left where channel 0 had 213; they are
+  normally equal). It cleared at the next `tiny_dma_set_mode_X()`, five
+  frames later. None of those 2,000 rounds stayed wrong.
+- By the owner's rule (CLAUDE.md, start-of-stream glitches) the five-frame
+  form is acceptable. The capture above is not that: it was still wrong
+  after the stream had settled.
+- The cause, from the firmware source and those snapshots:
+  `tiny_dma_flush()` writes each channel's `CTRLA` to zero and then sets
+  `RESET`. A channel in the middle of a burst only stops when the burst
+  ends, and `RESET` can only be set on a stopped channel, so now and then a
+  channel goes into the set-up with its old state. After iso6, which runs
+  the two ADC channels without their interrupt, the transfer-complete flag
+  is always set. `tiny_dma_set_mode_X()` resets channel 0 a second time
+  before setting it up and does not do that for channel 1, so the write
+  that enables channel 1's interrupt runs its handler at once, and the
+  handler enables the channel before its source address has been written.
+  That is why only CH2 shows it.
+- Not derived: why the capture above stayed wrong through the mode sets
+  that follow in the same session start, when the 17 short-lived cases all
+  cleared at the first of them.
 - Every bulk frame's header carries the mode the firmware is in and where
   its two ADC DMA channels are (`main_aio_bulk_send`, bytes 7 to 16), and
-  the iso metas carry the mode. librador reads neither, so a board in
-  another mode than the one asked for goes unnoticed.
+  the iso metas carry the mode. librador reads neither. They are what made
+  this diagnosable from a dump (`LABRADOR_DUMP_BULK`).
 - The app's window has a watchdog for flat captures (`App.cpp`,
   "uninitialised-state suspicion"), but it acts only when both inputs are
   flat. `--auto-qa`'s hardware tests and `labrador-cli` have none.
-- The suite used to turn it into the error "no upright square fits the
-  samples". It now measures each input's swing first and fails an input that
-  is flat with its level and what should have been there.
-- Ruled out by experiment: CH2's ADC channel left in its reset state.
-  `tiny_adc_ch1setup()` writes the channel's control register to zero and
-  then to its real setting while the ADC is already free-running, and a
-  channel left at zero converts an internal input (a tenth of the supply). A
-  test firmware without the second write reads codes 25 and 26, flickering,
-  at every gain and whatever SG2 does (`ch2_internal_probe.py`). The flat
-  capture was a steady 28.
-- Not explained and not fixed. `flat_ch2_hunt.py` (a scratch tool on the
-  tester) repeats that change of session with `labrador-cli` and records the
-  mode stamps of every frame; its result is below when there is one.
+- The suite used to turn the capture into the error "no upright square fits
+  the samples". It now measures each input's swing first and fails an input
+  that is flat with its level and what should have been there.
+- A fix was tried and is not proposed. Firmware with a
+  `tiny_dma_flush()` that stops each channel, waits until it has stopped and
+  only then resets it, with interrupts off for those cycles (bot branch
+  `firmware-dma-rebuild-reset`, kept local; QA branch `qa/fw-000e`, the image
+  renumbered 0x000E and built with avr-gcc 12.5.0, which rebuilds the
+  0x000D image byte for byte):
+  - The short-lived fault did not appear in 768 rounds with it (168 with a
+    test build, 600 with the image CI bundled), against 17 in 2,000 without.
+    By chance that happens about once in 700 tries.
+  - One of those 768 rounds ended with SG2 stopped. After the last mode set
+    of the session start its output dipped to the level of the old "off"
+    table and then sat at about 2.0 V for the rest of the session, so CH2
+    read a DC level where the triangle should have been (a real one: it
+    flickers over five codes). No round of the 2,000 without the change did
+    that, and no recorded QA run has. One event cannot be pinned on the
+    change, and I found no way for the change to cause it, but it is a fault
+    in a running stream, which matters more than the one being fixed, and it
+    is in the code that runs straight after the function that was changed.
+  - A narrower change is the obvious next thing to try and has not been:
+    give channel 1 the same second reset before its set-up that channel 0
+    already has in `tiny_dma_set_mode_X()`, and leave `tiny_dma_flush()` and
+    the generators' channels alone. Checking it costs a CI build and about
+    25 minutes of rounds on the tester (`dma_fix_verify.py`).
+- One more thing the dumps show, which is start-of-stream and harmless:
+  between a single-channel mode request reconfiguring the ADC (in the USB
+  interrupt) and the main loop rebuilding the DMA, channel 1 goes on copying
+  CH2's result register, which has stopped changing. Usually that is a few
+  samples. When the main loop is inside the previous rebuild's wait it can
+  be a frame or two of one stale value, in frames whose checksum fails and
+  which librador throws away.
+- The tools are scratch scripts on the tester (`~/qa-bot`): `flat_ch2_hunt.py`,
+  `ch2_internal_probe.py`, `ch2_source_probe.py`, `dma_rebuild_ab.py`,
+  `dma_fix_verify.py`. Each flashes the release's firmware back when it ends.
 
 ### An iso6 stream that never lined up, on 32-bit Windows 10 (2026-11-29)
 The second full run on the final build failed one test: windows10-x86's
