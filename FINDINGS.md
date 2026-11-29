@@ -508,6 +508,14 @@ server waits 120 s for `progress.log` and records "this build doesn't support
     transfers doesn't bring the data endpoints back, where on Windows 10 and
     Linux it does. That would need a Windows 7 PC, or days in this VM, to
     pin down, and wasn't pursued.
+  - A full standard run of both on UHCI with the build that passes
+    everywhere else (20261128-231117-1460586): windows7 passed 130 of 139,
+    its 9 failures all stream tests (five waveform tests and one stall on
+    the default transport, the bulk soak, iso6's restarts and soak);
+    windows7-x86 passed 78 of 139, with 32 tests ending in "the sample stream
+    stalled", so on the 32-bit guest iso6 does not hold up at all. Everything
+    that is not the app's stream passed on both: the installer and drivers,
+    the three CLI checks, the screenshots, and the firmware round trip.
   The VMs are back on UHCI, where the default transport mostly works and a
   run says something about the rest of the release (installer, drivers,
   firmware round trip, the 831 Hz battery, the screenshots); the code that
