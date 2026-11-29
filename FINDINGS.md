@@ -77,6 +77,13 @@ samples kept. No frame was lost, and the next session (iso1) was normal.
 - The suite used to turn it into the error "no upright square fits the
   samples". It now measures each input's swing first and fails an input that
   is flat with its level and what should have been there.
+- Ruled out by experiment: CH2's ADC channel left in its reset state.
+  `tiny_adc_ch1setup()` writes the channel's control register to zero and
+  then to its real setting while the ADC is already free-running, and a
+  channel left at zero converts an internal input (a tenth of the supply). A
+  test firmware without the second write reads codes 25 and 26, flickering,
+  at every gain and whatever SG2 does (`ch2_internal_probe.py`). The flat
+  capture was a steady 28.
 - Not explained and not fixed. `flat_ch2_hunt.py` (a scratch tool on the
   tester) repeats that change of session with `labrador-cli` and records the
   mode stamps of every frame; its result is below when there is one.

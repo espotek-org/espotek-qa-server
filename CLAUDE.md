@@ -509,17 +509,23 @@ labrador repo. The server depends only on this:
   that turned out to be mostly the tester's own doing: Spotlight indexing the
   results each pull rewrote, and the VM of every scheduled or queued run held
   at a reduced priority by launchd (FINDINGS.md; both fixed in this repo).
-  With the tester repaired the runs found four faults in the app (bot PRs
+  With the tester repaired the runs found five faults in the app (bot PRs
   #491 the 146 MB a librador session leaked, #492 the libusb abort when the
   board leaves on Ubuntu 22.04 and Debian 12, #493 the firmware update
   starting before udev lets it open the bootloader, #494 a single-sample
-  spike counted as a cycle) and two in the suite's limits (a shape limit
-  with no room for the allowed noise; the wiring check blaming the wires for
-  a corrupt stream). With all of that on `qa/suite-next` (1460586) the eight
-  targets other than Windows 7 passed a full standard run with no capture
-  retaken (20261128-205337-1460586). Still open: Windows 7 does not pass in
-  the tester's VMs, and one capture came up with CH2 flat at the start of a
-  bulk session, seen once and not explained.
+  spike counted as a cycle, #495 an iso6 stream on Windows that restarting
+  its transfers could not bring back into step, with a race in that restart)
+  and two in the suite's limits (a shape limit with no room for the allowed
+  noise; the wiring check blaming the wires for a corrupt stream). With #491
+  to #494 on `qa/suite-next` (1460586) the eight targets other than Windows 7
+  passed a full standard run with no capture retaken
+  (20261128-205337-1460586), and a second run failed one iso6 test on
+  windows10-x86, which is what #495 fixes. With #495 as well (dbdde69) they
+  passed again, with no capture retaken (20261129-052426-dbdde69). Still
+  open: Windows 7 does not pass in the tester's VMs and is parked, and one
+  capture came up with CH2 at one constant value at the start of a bulk
+  session, seen once in 158 runs of that test and not explained
+  (FINDINGS.md has what has been ruled out).
 
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,
