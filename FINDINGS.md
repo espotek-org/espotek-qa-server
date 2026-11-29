@@ -59,6 +59,26 @@ and the next session (iso1) was normal.
   samples". It now measures each input's swing first and fails an input that
   is flat with its level and what should have been there.
 
+### An iso6 stream that never lined up, on 32-bit Windows 10 (2026-11-29)
+The second full run on the final build failed one test: windows10-x86's
+`hw.transport.iso6.measure` (run 20261129-002920-1460586). Its four captures,
+1.6 s apart in all, had every frame lost or corrupt, and the next test on the
+same transport, in a new session, passed, as did all eight restarts after it.
+
+- The guest did not stall. librador's log for that session shows the search
+  for the six endpoints' alignment failing 740 times and the transfers
+  restarted together 20 times, from the first frame to the last. A normal
+  start on Windows has none or a handful of failed searches and at most
+  three restarts.
+- It is the start-up problem of iso6 that PRs #472, #483 and #485 work on,
+  in a case their recovery did not get out of within the session. Rough
+  starts (50 or more failed searches) turn up on every platform, 7 in the 425
+  iso6 sessions of the newest runs outside Windows 7, and all but this one
+  recovered inside a capture or two (`~/qa-bot/iso6_starts.py`).
+- It is a fault of the app, the test is right to fail on it, and it is not
+  fixed. At one unrecovered start in about 400, a full run of eight targets
+  (some 110 iso6 starts) will meet it about once in four runs.
+
 ### A single-sample spike on CH2 added a cycle to a frequency reading (2026-11-29)
 One start of `hw.transport.iso6.restarts_831hz` read CH2's 831 Hz triangle as
 850.019 Hz (linux-appimage, run 20261128-200948-f7d54e9): 42 cycles counted
