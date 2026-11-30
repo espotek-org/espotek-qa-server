@@ -554,8 +554,8 @@ labrador repo. The server depends only on this:
   120 that follows an iso6 session. A firmware fix (0x000E, QA branch
   `qa/fw-000e`) cut that from 18 starts in 2,000 to 2 in 3,268 and passed a
   thorough-level run and a 2,500-round soak; one earlier round with it ended
-  with SG2 stopped and that did not recur. Its PR is not open: opening it
-  needs the owner's word. FINDINGS.md has the evidence.
+  with SG2 stopped and that did not recur. It is bot PR #496, stacked on
+  #470. FINDINGS.md has the evidence.
 
 ### Testing the server itself
 `uv run pytest` covers the results site (public pages and API, robots,

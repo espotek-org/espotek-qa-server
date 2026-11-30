@@ -98,12 +98,13 @@ and the next session (iso1) was normal. Seen once in 158 runs of that test.
 - The suite used to turn the capture into the error "no upright square fits
   the samples". It now measures each input's swing first and fails an input
   that is flat with its level and what should have been there.
-- A fix exists and has been soak-tested; its PR is not open yet (that
-  needs the owner's word). Firmware with a `tiny_dma_flush()` that stops
-  each channel, waits until it has stopped and only then resets it, with
-  interrupts off for those cycles (bot branch `firmware-dma-rebuild-reset`,
-  kept local; QA branch `qa/fw-000e`, the image renumbered 0x000E and built
-  with avr-gcc 12.5.0, which rebuilds the 0x000D image byte for byte). All
+- Fix: bot PR #496, stacked on #470 (opened 2026-11-30, after the soak
+  below and on the owner's word). Firmware with a `tiny_dma_flush()` that
+  stops each channel, waits until it has stopped and only then resets it,
+  with interrupts off for those cycles (bot branch
+  `firmware-dma-rebuild-reset`; QA branch `qa/fw-000e`, the image renumbered
+  0x000E and built with avr-gcc 12.5.0, which rebuilds the 0x000D image byte
+  for byte). All
   rounds are the ones `flat_ch2_hunt.py` runs, counted with one rule
   (a CH1 or CH2 half constant for two or more frames after the first):
 
