@@ -101,30 +101,43 @@ def fetch_asset(release: Release, name: str) -> Path:
 
 
 QA_WORKFLOW = "qa-release.yml"
+# The events whose runs build the repo's own code: a push to a qa/** branch, or someone with
+# write access pressing "Run workflow". A pull_request run builds the PR's code with the PR's
+# version of the workflow, and GitHub's branch filter matches a fork's branch name too, so a
+# fork PR from a branch named qa/<x> would otherwise supply the build the tester runs.
+QA_RUN_EVENTS = ("push", "workflow_dispatch")
 
 
 def github_token() -> str:
     """Token for the API calls that need one (downloading Actions artifacts, which GitHub
-    serves only to an authenticated reader). On the tester it is espotek-qa-bot's."""
+    serves only to an authenticated reader). On the tester it is a fine-grained token that
+    can only read espotek-org/labrador's Actions."""
     path = PATHS.home / "secrets" / "github-token"
     if not path.exists():
         raise FileNotFoundError(f"{path} is missing: testing a QA release needs a GitHub token there (mode 600), "
-                                f"e.g. `gh auth token > {path}` as the account gh is logged in to")
+                                "a fine-grained one with read access to the release repo's Actions and nothing else")
     return path.read_text().strip()
 
 
+def qa_release_run(repo: str, branch: str, runs: list[dict]) -> dict:
+    """The newest of `runs` (successful QA Release runs on `branch`, newest first, as GitHub
+    lists them) that built the repo's own code."""
+    for run in runs:
+        if run["event"] in QA_RUN_EVENTS:
+            return run
+    raise ValueError(f"{repo}: no successful {QA_WORKFLOW} run on {branch} from a push or a manual run "
+                     f"(of the newest {len(runs)} successful runs on it, none came from either)")
+
+
 def fetch_qa_release(repo: str, branch: str) -> Release:
-    """The newest successful QA Release run on `branch`, as a Release whose assets are its
-    artifacts' files. Each artifact zip is checked against GitHub's digest and unpacked into
-    the asset cache, where fetch_asset() finds it."""
+    """The newest successful QA Release run on `branch` that built the repo's own code, as a
+    Release whose assets are its artifacts' files. Each artifact zip is checked against
+    GitHub's digest and unpacked into the asset cache, where fetch_asset() finds it."""
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {github_token()}"}
     r = httpx.get(f"https://api.github.com/repos/{repo}/actions/workflows/{QA_WORKFLOW}/runs",
-                  params={"branch": branch, "status": "success", "per_page": 1}, headers=headers, timeout=30)
+                  params={"branch": branch, "status": "success", "per_page": 100}, headers=headers, timeout=30)
     r.raise_for_status()
-    runs = r.json()["workflow_runs"]
-    if not runs:
-        raise ValueError(f"{repo}: no successful {QA_WORKFLOW} run on {branch}")
-    run = runs[0]
+    run = qa_release_run(repo, branch, r.json()["workflow_runs"])
     r = httpx.get(f"https://api.github.com/repos/{repo}/actions/runs/{run['id']}/artifacts",
                   params={"per_page": 100}, headers=headers, timeout=30)
     r.raise_for_status()
