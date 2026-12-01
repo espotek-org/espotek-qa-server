@@ -153,8 +153,11 @@ qa run --qa-release qa/<name>
 ```
 
 Downloading Actions artifacts needs a GitHub token, read from
-`/Users/Shared/espotek-qa/secrets/github-token` (mode 600). On the tester
-that is espotek-qa-bot's: `gh auth token > /Users/Shared/espotek-qa/secrets/github-token`.
+`/Users/Shared/espotek-qa/secrets/github-token` (mode 600). Give it nothing
+it doesn't need: a fine-grained token whose resource owner is espotek-org,
+with access to the labrador repository only and the Actions permission set
+to read-only (a classic token would need the full `repo` scope). The tester
+runs unreleased builds, so it should hold no credential that can push.
 
 ## Results
 

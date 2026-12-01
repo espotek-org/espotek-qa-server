@@ -276,6 +276,12 @@ labrador repo. The server depends only on this:
   services (results web app, cloudflared) run as a separate unprivileged
   account, `qaweb`.
 
+- Set by hand on 2026-12-01, not by bootstrap.sh: sshd takes keys only
+  (`/etc/ssh/sshd_config.d/050-espotek-qa-key-only.conf`), the admin
+  account's home is mode 700, so `qamac` and `qaweb` can't read it, and
+  macOS Screen Sharing is off (`launchctl disable
+  system/com.apple.screensharing`; the runner's VM screendumps use Fusion's
+  own VNC on 127.0.0.1, which is separate).
 - The board sits behind a VIA VL820 USB 2.0 hub in a USB-C dock (with a
   Realtek Ethernet adapter). Full-speed bulk through it delivers exactly half
   the 1 ms frames (a 60 s soak got 29991 of 60000), which fails the stream
@@ -339,6 +345,10 @@ labrador repo. The server depends only on this:
   can't rewrite it). The standalone app doesn't run before login, but its tailnet
   state is system-wide (`/Library/Tailscale`), so the same node comes up
   (verified by a reboot on 2026-11-23: back on the tailnet 49 s after boot).
+  Since 2026-12-01 the tester is tagged `tag:qa` in the tailnet policy, whose
+  one grant lets only members' devices start connections: the owner's devices
+  reach the tester, the tester (and any VM on it) can start no connection to
+  any of them, and its node key doesn't expire.
   Keep a LAN route to the tester when changing anything about login or
   Tailscale. qamac's shell is bash, like the Linux guest's, because the
   runner's guest commands are bash.
@@ -442,11 +452,14 @@ labrador repo. The server depends only on this:
   `espotek-qa-results` → `qa-results.espotek.com`
 - Secrets on the host: `/Users/Shared/espotek-qa/secrets/qamac-password`
   (mode 600, admin only), `config.toml` (the Windows guest's password),
-  `~qaweb/.cloudflared/<tunnel-id>.json` (tunnel credentials), the GitHub
-  CLI token of `espotek-qa-bot` in the admin account's `~/.config/gh/hosts.yml`, and a copy
-  of it in `secrets/github-token` (mode 600), which `qa run --qa-release`
-  needs because GitHub serves Actions artifacts only to an authenticated
-  reader.
+  `~qaweb/.cloudflared/<tunnel-id>.json` (tunnel credentials), and a
+  fine-grained GitHub token in `secrets/github-token` (mode 600) that can only
+  read espotek-org/labrador's Actions, which `qa run --qa-release` needs
+  because GitHub serves Actions artifacts only to an authenticated reader (a
+  classic token would need the full `repo` scope). The org caps fine-grained
+  tokens at 366 days: this one, made under the owner's account on 2026-12-01,
+  expires on 2027-12-02, and every QA-release run fails with a 401 from then
+  until it is replaced. The tester holds no other GitHub credential.
 - **QA releases** (2026-11-25): `qa-release.yml` in espotek-org/labrador
   builds and signs every platform with the release's own per-platform
   workflows and keeps the results as the run's `asset-*` artifacts, publishing
@@ -459,10 +472,14 @@ labrador repo. The server depends only on this:
 - **`espotek-qa-bot`** (GitHub account, member of espotek-org, Maintain on
   `espotek-org/labrador` since 2026-11-25, so it can push `qa/**` branches;
   the owner wants every maintainer able to push every branch) opens PRs for
-  app and firmware fixes from air: its
-  clone is `~/qa-bot/labrador` in the admin account, it pushes to its fork
-  `espotek-qa-bot/labrador`, and `gh` is git's credential helper for
-  that account there. Owner's rules (2026-11-24): fixes that change the app or
+  app and firmware fixes. Its login lives on the owner's dev Mac, not on air
+  (owner's decision, 2026-12-01: nothing that can push belongs on the machine
+  that runs unreleased builds). There, `gh` acts as the bot with
+  `GH_CONFIG_DIR=~/.config/gh-espotek-qa-bot`, and the labrador repo has the
+  remotes `bot` (espotek-org/labrador, for `qa/**` branches) and `bot-fork`
+  (espotek-qa-bot/labrador, for PR branches), whose URLs carry the bot's user
+  name and whose credential helper answers only for that name. air's
+  `~/qa-bot/labrador` clone can't push. Owner's rules (2026-11-24): fixes that change the app or
   firmware go through bot PRs (the bot may write the PR opener, since it's
   clearly from the bot); changes that only touch the QA tester code
   (`src/autoqa`, its docs and the labrador-qa skill), and release and CI
