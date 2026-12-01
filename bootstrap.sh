@@ -365,6 +365,68 @@ install_daemon com.espotek.qa.dispatch <<EOF
 </dict></plist>
 EOF
 
+step "LAN firewall: the tester starts no connection to the network it sits on"
+# The tester runs unreleased builds, so pf blocks every connection it or its VMs would start to
+# a private, link-local, multicast or broadcast address, apart from DHCP and the runner's own
+# traffic to its VMs; connections that come in, their replies and the internet are untouched.
+# Only root can change pf, and no build runs as root. The rules go into an anchor under
+# com.apple/, which Apple's own pf.conf evaluates, so a macOS update that resets /etc/pf.conf
+# doesn't drop them, and com.espotek.qa.pf loads them and enables pf at every boot.
+FUSION_NET="/Library/Preferences/VMware Fusion/networking"
+vm_subnet=$(awk '/VNET_8_HOSTONLY_SUBNET/ {print $3}' "$FUSION_NET")
+vm_mask=$(awk '/VNET_8_HOSTONLY_NETMASK/ {print $3}' "$FUSION_NET")
+[ -n "$vm_subnet" ] || die "no VNET_8_HOSTONLY_SUBNET in $FUSION_NET"
+[ "$vm_mask" = 255.255.255.0 ] || die "Fusion's NAT network has netmask '$vm_mask'; the firewall rules assume a /24"
+PF_ANCHOR=com.apple/990.espotek-qa
+PF_RULES=/etc/pf.anchors/com.espotek.qa
+pf_new=$(mktemp)
+sed "s#__VM_NET__#$vm_subnet/24#" > "$pf_new" <<'PF'
+# The Labrador QA tester's LAN firewall, written by espotek-qa-server's bootstrap.sh and loaded
+# into the anchor com.apple/990.espotek-qa by the launchd job com.espotek.qa.pf. The tester
+# runs unreleased builds, so it starts no connection to the network it sits on: nothing it or
+# its VMs send may reach a private, link-local, multicast or broadcast address, apart from DHCP
+# and the runner's own traffic to its VMs. Connections that come in, and their replies, still
+# work, and so does the internet.
+vm_net = "__VM_NET__"
+local_nets = "{ 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 224.0.0.0/4, 255.255.255.255 }"
+
+# The VMs may reach their own NAT network (the gateway, DHCP and DNS proxy there) and the
+# internet, and nothing else that is local.
+pass in quick inet from $vm_net to $vm_net keep state
+block return in quick inet from $vm_net to $local_nets
+# DHCP, so the tester keeps its address; the runner's ssh, scp and VNC into its VMs.
+pass out quick inet proto udp from any port 68 to any port 67 keep state
+pass out quick inet to $vm_net keep state
+# Everything else local that the tester itself would start.
+block return out quick inet to $local_nets
+pass out quick inet6 proto icmp6 icmp6-type { routersol, neighbrsol, neighbradv } keep state
+block return out quick inet6 to { fe80::/10, fc00::/7, ff00::/8 }
+# Whatever comes in may be answered.
+pass in all keep state
+PF
+sudo pfctl -n -a "$PF_ANCHOR" -f "$pf_new" || die "pf rejects the firewall rules in $pf_new"
+sudo install -o root -g wheel -m 644 "$pf_new" "$PF_RULES"
+rm -f "$pf_new"
+install_daemon com.espotek.qa.pf <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.espotek.qa.pf</string>
+  <key>ProgramArguments</key><array>
+    <string>/bin/sh</string><string>-c</string>
+    <string>/sbin/pfctl -a $PF_ANCHOR -f $PF_RULES &amp;&amp; /sbin/pfctl -E</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>$QA_HOME/logs/pf.log</string>
+  <key>StandardErrorPath</key><string>$QA_HOME/logs/pf.log</string>
+</dict></plist>
+EOF
+# install_daemon reloads the job only when its plist changed, so load the rules every time.
+sudo pfctl -a "$PF_ANCHOR" -f "$PF_RULES"
+sudo pfctl -s info | grep -q '^Status: Enabled' || sudo pfctl -E
+sudo pfctl -a "$PF_ANCHOR" -s rules | grep -q '^block return out quick inet from any to' \
+  || die "the firewall rules aren't loaded in pf's anchor $PF_ANCHOR"
+
 step "Checking the results site"
 # launchd restarts the site only when its plist changes, and Flask keeps the templates it has
 # loaded, so restart it to serve the code just deployed (from 24 to 28 Nov 2026 it served the

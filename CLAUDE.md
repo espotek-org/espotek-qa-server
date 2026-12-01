@@ -282,6 +282,21 @@ labrador repo. The server depends only on this:
   macOS Screen Sharing is off (`launchctl disable
   system/com.apple.screensharing`; the runner's VM screendumps use Fusion's
   own VNC on 127.0.0.1, which is separate).
+- LAN firewall (bootstrap.sh, since 2026-12-01; owner: "pf sensible"): pf
+  blocks every connection the tester or its VMs would start to a private,
+  link-local, multicast or broadcast address (the home LAN and its router
+  included), apart from DHCP and the runner's own traffic to its VMs, for
+  every account, root included. Connections that come in, their replies and
+  the internet are untouched, and DNS is set by hand to public resolvers, so
+  nothing on the tester needs the LAN. The rules are
+  `/etc/pf.anchors/com.espotek.qa`, loaded into the anchor
+  `com.apple/990.espotek-qa` (Apple's own pf.conf evaluates every anchor
+  under `com.apple/`, so a macOS update that resets `/etc/pf.conf` can't
+  drop them) by the launchd job `com.espotek.qa.pf` at boot. Only root can
+  change pf, so it holds as long as no build runs as root; this Air can't go
+  past Sonoma, so it weakens once Sonoma stops getting security fixes. An
+  experiment that needs to reach a LAN machine from the tester gets
+  "connection refused": reach the tester from that machine instead.
 - The board sits behind a VIA VL820 USB 2.0 hub in a USB-C dock (with a
   Realtek Ethernet adapter). Full-speed bulk through it delivers exactly half
   the 1 ms frames (a 60 s soak got 29991 of 60000), which fails the stream
