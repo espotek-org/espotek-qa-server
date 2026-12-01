@@ -277,8 +277,12 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
         if full is None or not os.path.isfile(full):
             abort(404)
         text_like = path.endswith((".log", ".txt", ".csv", ".json", ".argv"))
-        return send_from_directory(results_dir, path, mimetype="text/plain; charset=utf-8" if text_like else None,
+        resp = send_from_directory(results_dir, path, mimetype="text/plain; charset=utf-8" if text_like else None,
                                    max_age=3600)
+        # A build under test writes these files, so one could be a page with a script. Sandboxed,
+        # it opens in an origin of its own and runs nothing, whatever its type.
+        resp.headers["Content-Security-Policy"] = "sandbox"
+        return resp
 
     # --- API for agents ---------------------------------------------------------
 

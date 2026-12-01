@@ -32,6 +32,15 @@ def test_files_cannot_escape_the_results_dir(client):
     assert client.get("/files/../../../etc/passwd").status_code == 404
 
 
+def test_files_a_build_wrote_cannot_run_scripts_on_the_site(client, results: Path):
+    # a build under test writes what /files/ serves, and an .html file is served as a page
+    (results / "r1" / "page.html").write_text("<script>fetch('/api/queue', {method: 'POST'})</script>")
+    resp = client.get("/files/r1/page.html")
+    assert resp.status_code == 200 and resp.mimetype == "text/html"
+    assert resp.headers["Content-Security-Policy"] == "sandbox"
+    assert client.get("/files/r1/run.json").headers["Content-Security-Policy"] == "sandbox"
+
+
 def test_unknown_run_is_404(client):
     assert client.get("/runs/nope").status_code == 404
     assert client.get("/runs/r1/nope").status_code == 404
