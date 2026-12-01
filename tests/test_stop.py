@@ -196,7 +196,7 @@ def make_run(home: Path, events: list, monkeypatch, **platform_hooks) -> runner.
     (app_out / "progress.log").write_text("3/9 hw.wiring.sg2: pass (0.6 s)\n")
     (app_out / "report.json").write_text(json.dumps(schema3(planned(IDS[:3], repeat=3), 3)))
     platform = FakePlatform(FakeGuest(app_out, events), events, **platform_hooks)
-    monkeypatch.setattr(runner.Run, "host_update_firmware",
+    monkeypatch.setattr(runner.Run, "update_board_firmware",
                         lambda self: (events.append("board check"), (True, True, "already current"))[1])
     # the checks of labrador-cli have their own tests (test_cli_checks.py)
     monkeypatch.setattr(runner, "CliChecks", lambda *args: SimpleNamespace(run_all=lambda: None))

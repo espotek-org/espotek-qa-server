@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import time
 import traceback
 from dataclasses import dataclass
@@ -23,8 +22,7 @@ from . import stop
 from .checks import Checks, InstallFailed
 from .cli_checks import CliChecks
 from .config import PATHS, Config, log
-from .diskimage import attached
-from .platforms import Target
+from .platforms import Target, macos
 from .platforms.registry import targets_for
 from .release import Release, fetch_asset, fetch_qa_release, fetch_release, prune_release_cache
 from .locks import flock
@@ -46,8 +44,8 @@ SCREEN_EVERY_S = 20
 # The guest's output is pulled while --auto-qa runs (its report.json is rewritten after
 # every test), so a VM that dies mid-run still leaves everything recorded until then.
 PULL_EVERY_S = 30
-# The release's own macOS labrador-cli, run natively on the host, puts the board on the
-# release's firmware before a run and checks it after every target.
+# The release's own macOS labrador-cli, run in the qamac account (never the runner's), puts the
+# board on the release's firmware before a run and checks it after every target.
 MAC_DMG = "Labrador-for-macOS.dmg"
 # The board check after every target (board.firmware_after), counted in a target's planned total.
 BOARD_CHECKS = 1
@@ -119,7 +117,7 @@ class Run:
             f"targets {[t.id for t in self.targets]}, {self.request.describe()}")
         try:
             stop.check()
-            ok, _, out = self.host_update_firmware()
+            ok, _, out = self.update_board_firmware()
             if not ok:
                 message = f"the board couldn't be put on this release's firmware before the run: {out[-300:]}"
                 log(f"run {self.id}: {message}")
@@ -153,13 +151,12 @@ class Run:
         self.save()
         log(f"run {self.id}: {self.summary['result'].upper()}")
 
-    def host_update_firmware(self) -> tuple[bool, bool, str]:
-        """Run the release's macOS `labrador-cli update-firmware` on the host. Returns
+    def update_board_firmware(self) -> tuple[bool, bool, str]:
+        """Run the release's macOS `labrador-cli update-firmware`, in the qamac account. Returns
         (succeeded, the board was already current, output)."""
         dmg = fetch_asset(self.release, MAC_DMG)
-        with flock(self.cfg.board_lock, "board"), attached(dmg) as mnt:
-            r = subprocess.run([str(mnt / "Labrador.app" / "Contents" / "MacOS" / "labrador-cli"), "update-firmware"],
-                               capture_output=True, text=True, timeout=600)
+        with flock(self.cfg.board_lock, "board"):
+            r = macos.update_board_firmware(dmg)
         out = (r.stdout + r.stderr).strip()
         log(f"board firmware: {out.splitlines()[-1] if out else '(no output)'} (exit {r.returncode})")
         return r.returncode == 0, "already current" in out, out
@@ -193,7 +190,7 @@ class Run:
         # A target must leave the board as it found it: a crash mid-flash (QEMU used to abort when
         # the board re-enumerated) would otherwise poison every target after it.
         live.update("checking the board")
-        ok, current, out = self.host_update_firmware()
+        ok, current, out = self.update_board_firmware()
         (tdir / "logs" / "board-firmware-after.log").write_text(out + "\n")
         live.board.record("firmware_after", "The board is still on this release's firmware after the target",
                           ok and current,

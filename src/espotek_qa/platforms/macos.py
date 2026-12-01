@@ -5,11 +5,15 @@ RAM and still be capped at the host's macOS version, so the account, wiped of
 the app and its data before every run, takes the VM's place.
 
 The runner reaches the account over ssh to 127.0.0.1 with the same key it uses
-for the VMs."""
+for the VMs. Everything a release's own code does on the host happens in this
+account, including the board firmware check before and after every target, and
+never in the runner's: the runner's account holds the tester's secrets and can
+sudo."""
 
 from __future__ import annotations
 
 import shlex
+import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,15 +31,72 @@ HOME = f"/Users/{USER}"
 # same machine (FINDINGS.md, 2026-11-29: Spotlight indexing a run's output cost VMs USB frames).
 STAGE = "qa-run.noindex"
 APP = f"{HOME}/Applications/Labrador.app"
+# Where the board firmware check unpacks the release's labrador-cli.
+BOARD_STAGE = "qa-board.noindex"
 
-# Everything a previous run (or a user) could have left behind.
+# Everything a previous run (or a user) could have left behind. The first line is best effort.
+# The rest clears what a build could leave to run again, and fails the session if the one
+# launch agent qamac should have, bootstrap.sh's (it opens Tailscale at login), isn't root's
+# any more: a build that rewrote it would run at every login. Launch agents are unloaded and
+# deleted. A leftover process is one whose program, as the kernel has it (the first txt in
+# lsof; ps shows argv[0], which a program sets for itself), is outside macOS and Tailscale.app:
+# qamac's desktop session runs nothing else, so this takes the app, its helpers and any shell
+# or script interpreter (in /bin and /usr/bin) a run left running. It is a sweep for what a
+# run leaves behind, not a sandbox: a build that sets out to hide in qamac can outlast it.
 RESET = (
     "pkill -x labrador; pkill -x labrador-cli; "
     "for v in /Volumes/Labrador*; do [ -d \"$v\" ] && hdiutil detach -force \"$v\" >/dev/null; done; "
-    f"rm -rf {APP} ~/{STAGE} \"$HOME/Library/Application Support/EspoTek\" "
+    f"rm -rf {APP} ~/{STAGE} ~/{BOARD_STAGE} \"$HOME/Library/Application Support/EspoTek\" "
     "\"$HOME/Library/Saved Application State/\"com.espotek.* $HOME/Library/Preferences/com.espotek.* "
-    "$HOME/Library/Caches/com.espotek.*; true"
+    "$HOME/Library/Caches/com.espotek.*; true\n"
+    r"""la=$HOME/Library/LaunchAgents
+keep=$la/com.espotek.qa.tailscale.plist
+if [ -e "$keep" ] && [ "$(stat -f %u "$keep")" != 0 ]; then
+  echo "$keep is no longer owned by root: something running as $USER replaced it" >&2
+  exit 1
+fi
+for p in "$la"/*; do
+  [ -e "$p" ] || [ -L "$p" ] || continue
+  [ "$p" = "$keep" ] && continue
+  label=$(plutil -extract Label raw "$p" 2>/dev/null) && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 &&
+    launchctl bootout "gui/$(id -u)/$label"
+  rm -rf "$p"
+  echo "removed launch agent $p"
+done
+leftovers=$(lsof -nP -u "$USER" -a -d txt -Fpn | awk -v me=$$ '
+  /^p/ { pid = substr($0, 2); first = 1; next }
+  /^n/ && first {
+    first = 0; exe = substr($0, 2)
+    if (pid == me || exe ~ /^\/(System|usr\/libexec|usr\/sbin|Library\/Apple)\// ||
+        index(exe, "/Applications/Tailscale.app/") == 1) next
+    print pid, exe
+  }')
+while read -r pid exe; do
+  [ -n "$pid" ] || continue
+  kill -KILL "$pid" 2>/dev/null && echo "killed leftover process $pid $exe"
+done <<EOF
+$leftovers
+EOF
+true"""
 )
+
+
+def update_board_firmware(dmg: Path) -> subprocess.CompletedProcess:
+    """Run the DMG's `labrador-cli update-firmware` in the qamac account and return what it
+    did. The caller holds the board lock. The CLI runs from a copy of the app, not from the
+    mounted DMG, because macOS can hold a volume busy for a while after a program run from it
+    exits (diskimage.detach)."""
+    g = MacPlatform().guest()
+    stage = f"{HOME}/{BOARD_STAGE}"
+    g.run(f"rm -rf {stage} && mkdir -p {stage}/mnt", timeout=60)
+    g.put(dmg, f"{BOARD_STAGE}/{dmg.name}")
+    g.run(f"hdiutil attach -quiet -readonly -nobrowse -mountpoint {stage}/mnt {stage}/{dmg.name} && "
+          f"ditto {stage}/mnt/Labrador.app {stage}/Labrador.app && hdiutil detach -quiet {stage}/mnt", timeout=300)
+    try:
+        return g.run(f"{stage}/Labrador.app/Contents/MacOS/labrador-cli update-firmware", timeout=600, check=False)
+    finally:
+        # A CLI still running after the timeout is ended with its copy (pkill finds none otherwise).
+        g.run(f"pkill -x labrador-cli; rm -rf {stage}", timeout=60)
 
 
 class MacPlatform:

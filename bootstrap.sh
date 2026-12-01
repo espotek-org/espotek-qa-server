@@ -235,7 +235,10 @@ if [ -d /Applications/Tailscale.app ]; then
   <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict></plist>
 PLIST
-  sudo chown -R "$MAC_USER":staff "$MAC_HOME/Library/LaunchAgents"
+  sudo chown "$MAC_USER":staff "$MAC_HOME/Library/LaunchAgents"
+  # root's, so that a build under test, which runs as $MAC_USER, can't rewrite it to start
+  # itself at every login; the macOS target's reset fails if it is anyone else's.
+  sudo chown root:wheel "$MAC_HOME/Library/LaunchAgents/com.espotek.qa.tailscale.plist"
   sudo chmod 644 "$MAC_HOME/Library/LaunchAgents/com.espotek.qa.tailscale.plist"
 fi
 # The macOS target needs a desktop session: log this account in automatically at boot.

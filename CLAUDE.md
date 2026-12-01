@@ -152,7 +152,9 @@ the next batch of new tests; that must not happen again.
      firmware flashing)
    - macOS: natively on the host, in the dedicated standard account `qamac`
      (the auto-login console user), whose copy of the app and its data are
-     wiped before and after every run
+     wiped before and after every run, along with any launch agent or process
+     a run left behind (`RESET` in `platforms/macos.py`; it refuses to start a
+     session if the Tailscale launch agent is no longer root's)
 3. In the session the server installs the asset the way a user would and runs
    its own install checks (installer exit code, files, drivers, udev rule and
    permissions, the .deb's dependency closure, codesign/notarization, and
@@ -171,8 +173,9 @@ the next batch of new tests; that must not happen again.
    `app.pid`), so stopping it kills the AppImage's runtime and AppRun with it
    and leaves the wrapper that records the exit code alone.
 4. Before the first target, and again after every target, the release's own
-   macOS `labrador-cli update-firmware` (from the DMG, run natively on the
-   host) checks the board. A target that leaves the board on other firmware
+   macOS `labrador-cli update-firmware` (from the DMG, run in the `qamac`
+   account, never the runner's, which holds the tester's secrets and can
+   sudo) checks the board. A target that leaves the board on other firmware
    fails `board.firmware_after` and the board is reflashed before the next
    one: QEMU used to abort halfway through a firmware round trip (see
    FINDINGS.md), and a stuck board would otherwise fail every later target.
@@ -332,7 +335,8 @@ labrador repo. The server depends only on this:
   dumps still work).
 - `qamac` is the auto-login console user, so the tester stays reachable over
   Tailscale through a launch agent that opens Tailscale.app in qamac's
-  session. The standalone app doesn't run before login, but its tailnet
+  session (the agent's plist is root's, so that a build running as qamac
+  can't rewrite it). The standalone app doesn't run before login, but its tailnet
   state is system-wide (`/Library/Tailscale`), so the same node comes up
   (verified by a reboot on 2026-11-23: back on the tailnet 49 s after boot).
   Keep a LAN route to the tester when changing anything about login or
