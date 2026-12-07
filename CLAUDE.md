@@ -282,6 +282,10 @@ labrador repo. The server depends only on this:
   macOS Screen Sharing is off (`launchctl disable
   system/com.apple.screensharing`; the runner's VM screendumps use Fusion's
   own VNC on 127.0.0.1, which is separate).
+- Set by hand on 2026-12-08, not by bootstrap.sh: the QA bot's deploy key in
+  the admin account's `~/.ssh/authorized_keys`, with `restrict`, a `from=`
+  that names only the host of the bot's VM, and the forced command
+  `/usr/local/bin/qa-deploy` (see "Deploying to the tester").
 - LAN firewall (bootstrap.sh, since 2026-12-01; owner: "pf sensible"): pf
   blocks every connection the tester or its VMs would start to a private,
   link-local, multicast or broadcast address (the home LAN and its router
@@ -500,6 +504,16 @@ labrador repo. The server depends only on this:
   (`src/autoqa`, its docs and the labrador-qa skill), and release and CI
   workflow changes, need no review and are pushed to `unified-app` under the
   owner's name from the owner's Mac.
+- Since 2026-12-03 an autonomous copy of the bot runs on a VM of the owner's,
+  watches espotek-org and the results site, and tests trusted pull requests
+  through the site's queue. Since 2026-12-08 (owner: "It needs basically full
+  access to the espotek-qa-server repo, as well as the ability to update the
+  tester") it has Maintain on espotek-org/espotek-qa-server, pushes its own
+  commits to `master` and deploys them with its deploy key (see "Deploying to
+  the tester"). The owner's condition: it never runs or deploys code that
+  other people submitted until a human has reviewed it. Its push guard
+  refuses tags and any push to `master` that isn't a fast-forward, and its
+  rules forbid merging, cherry-picking or pushing someone else's change.
 
 ### Findings so far
 - 2026-11-23, release c9a578a: the `.deb` declares `Depends: libgl1` but
@@ -615,6 +629,13 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
   `/Users/Shared/espotek-qa/app`: until 2026-11-28 that was how changes
   went out, nothing restarted the results site, and for four days it
   served 24 Nov templates.
+- The QA bot deploys over ssh with its deploy key, whose only command is
+  `qa-deploy` (`scripts/qa-deploy`, installed by bootstrap.sh): `ssh <tester>
+  deploy <commit hash>` fetches espotek-org/espotek-qa-server from GitHub
+  into `/Users/Shared/espotek-qa/deploy`, refuses a commit that isn't on
+  `master`, checks it out clean and runs `./bootstrap.sh --skip-vms` from
+  it. What it does goes to `logs/deploy.log`. Only code that is on GitHub's
+  `master` goes out this way, and the key can do nothing else.
 - bootstrap.sh restarts the results site every time and refuses to replace
   the app while a QA run, image build or VM shell holds the run or VM lock.
   A queued run holds the run lock like any other, so it blocks a deploy too;
@@ -653,7 +674,9 @@ conditions:
   `/Users/Shared/espotek-qa` other than the app never go in.
 - Pushing to `origin` (espotek-org/espotek-qa-server) is publishing and still
   needs the owner's word, as do tags, releases and history rewrites (amend,
-  rebase, force-push) of anything already pushed.
+  rebase, force-push) of anything already pushed. The one standing exception
+  is the autonomous QA bot (see "Services on the tester"), which pushes its
+  own commits to `master` as a fast-forward; it never rewrites history.
 - Committing doesn't deploy. The tester runs what `bootstrap.sh` copies to
   `/Users/Shared/espotek-qa/app`; deploying there is a separate step.
 - This applies to this repo only. Changes to espotek-org/labrador keep their

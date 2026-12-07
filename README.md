@@ -32,8 +32,10 @@ What it does, in order (rerunning it is safe and is how you deploy changes):
 2. Installs the Xcode Command Line Tools, then MacPorts (Homebrew no longer
    installs on Intel Macs), then `cloudflared` and `xorriso` from MacPorts, and checks that
    VMware Fusion is installed, signed by VMware and set up.
-3. Installs uv (for this server's own Python), copies this checkout to `/Users/Shared/espotek-qa/app`, and
-   links `qa` into `/usr/local/bin`.
+3. Installs uv (for this server's own Python), copies this checkout to `/Users/Shared/espotek-qa/app`,
+   links `qa` into `/usr/local/bin`, and installs `qa-deploy` there, the one
+   command the QA bot's deploy key may run (it deploys a commit on GitHub's
+   `master` with this script; CLAUDE.md, "Deploying to the tester").
 4. Creates the SSH key the runner uses for its guests, and `config.toml`.
 5. Creates `qaweb`, an unprivileged account that runs the public-facing
    pieces: the results site and the Cloudflare tunnel.

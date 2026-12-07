@@ -130,6 +130,9 @@ perl -MFcntl=:flock -e '
   chmod -R go+rX "$QA_HOME/app/.venv" "$QA_HOME/python"
 '
 sudo ln -sf "$QA_HOME/app/.venv/bin/qa" /usr/local/bin/qa
+# The forced command of the QA bot's deploy key (CLAUDE.md, "Deploying to the tester"). root's,
+# so that a build under test can't rewrite what that key runs.
+sudo install -o root -g wheel -m 755 "$REPO_DIR/scripts/qa-deploy" /usr/local/bin/qa-deploy
 
 step "SSH key the runner uses to reach its VMs"
 [ -f "$QA_HOME/ssh/id_ed25519" ] || ssh-keygen -q -t ed25519 -N "" -C "espotek-qa-vms" -f "$QA_HOME/ssh/id_ed25519"

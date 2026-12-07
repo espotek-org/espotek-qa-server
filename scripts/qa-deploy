@@ -1,0 +1,57 @@
+#!/bin/bash
+# Deploys a commit of espotek-org/espotek-qa-server to this tester the way a person
+# would: a clean checkout of that commit, then ./bootstrap.sh --skip-vms from it. Only
+# a commit on GitHub's master is deployed, so everything the tester runs this way is
+# public and was put on master by someone with write access to the repo.
+#
+# It is the forced command of the QA bot's deploy key in the admin account's
+# ~/.ssh/authorized_keys (CLAUDE.md, "Deploying to the tester"), so its request comes
+# in SSH_ORIGINAL_COMMAND, and nothing else can be run with that key:
+#
+#   ssh <tester> deploy <40-character commit hash>
+#
+# bootstrap.sh refuses to replace the app while a QA run, image build or VM shell
+# holds the run or VM lock, so a deploy that arrives during a run fails with that
+# message and is asked for again once the tester is idle. Everything it prints also
+# goes to logs/deploy.log.
+set -euo pipefail
+
+QA_HOME=/Users/Shared/espotek-qa
+SRC=$QA_HOME/deploy
+REPO=https://github.com/espotek-org/espotek-qa-server.git
+
+deploy() {
+  local sha=$1
+  if [ ! -d "$SRC/.git" ]; then
+    git clone --quiet "$REPO" "$SRC"
+  fi
+  git -C "$SRC" fetch --quiet --prune origin
+  # cat-file -e is the lookup itself: a commit GitHub's master doesn't have is the refusal below.
+  if ! git -C "$SRC" cat-file -e "$sha^{commit}" 2>/dev/null \
+     || ! git -C "$SRC" merge-base --is-ancestor "$sha" origin/master; then
+    echo "qa-deploy: refused: $sha is not a commit on espotek-org/espotek-qa-server's master" >&2
+    return 3
+  fi
+  git -C "$SRC" checkout --quiet --force --detach "$sha"
+  git -C "$SRC" clean --quiet -fdx
+  echo "qa-deploy: running bootstrap.sh --skip-vms at $(git -C "$SRC" log -1 --format='%h %s' "$sha")"
+  "$SRC/bootstrap.sh" --skip-vms
+  echo "qa-deploy: deployed $sha"
+}
+
+main() {
+  # Unset when the client asked for no command at all (a login), which this key can't do.
+  local request=${SSH_ORIGINAL_COMMAND:-}
+  if [[ ! $request =~ ^deploy\ ([0-9a-f]{40})$ ]]; then
+    echo "qa-deploy: refused '$request': the one request is 'deploy <40-character hash of a commit on master>'" >&2
+    exit 2
+  fi
+  local sha=${BASH_REMATCH[1]}
+  echo "qa-deploy: $(date -u +%FT%TZ) deploy $sha, asked from ${SSH_CLIENT%% *}" >> "$QA_HOME/logs/deploy.log"
+  deploy "$sha" 2>&1 | tee -a "$QA_HOME/logs/deploy.log"
+}
+
+# Everything runs from main, which bash has read in full before it starts: bootstrap.sh
+# replaces this file while it runs.
+main "$@"
+exit
