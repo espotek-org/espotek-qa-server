@@ -1433,6 +1433,43 @@ without TSX), and the build keeps every distinct screen at 5 s intervals.
   it straight away fails with "5: Input/output error"; reloading also kills a
   running poll job, so bootstrap only reloads a service whose plist changed.
 
+### With the lid closed, macOS has no display and the app stalls (2026-12-08)
+
+From 6 Dec 2026 every macOS target stopped the same way: the app's hardware
+tests all ran, then `progress.log` went quiet, and after 10 minutes the
+runner stopped the app (`auto_qa.run`: "made no progress for 10 min"). The
+last line in `progress.log` was whatever hardware test came last, and the
+app's own log shows "phase 2/3: screenshot tour" only at 612 to 633 s, once
+it was being stopped. Linux and Windows, whose displays are Fusion's, were
+not affected.
+
+- It follows the tester, not the build: release 5075270 passed the standard
+  suite on macOS on 2 Dec (20261202-022815-5075270) and the same commit
+  stalled on 7 Dec (20261207-020323-5075270).
+- The power log has "Display is turned off" at 00:00 UTC on 6 Dec and
+  nothing after it but a few blips of five seconds or less. `ioreg` reports
+  `AppleClamshellState = Yes`, and `system_profiler SPDisplaysDataType`
+  lists the GPU with no display at all. The last macOS target that ran to
+  the end was at 14:35 UTC on 5 Dec, the first that stalled at 02:29 UTC on
+  6 Dec.
+- `pmset` already has `SleepDisabled 1`, `sleep 0` and `displaysleep 0`
+  (`disablesleep` was set by hand), which is why the Mac kept running with
+  its lid closed, and no sleep setting brings the built-in display back:
+  macOS switches it off whenever the lid is shut.
+- The hardware tests run on a worker thread, so they finish; what starts the
+  screenshot tour is the app's main loop, which makes no progress without a
+  display. Presumably it is blocked presenting frames (the app keeps vsync on
+  under `--auto-qa`), but that is not confirmed.
+- No user meets this: with the lid closed and no display nobody is using the
+  GUI. It is the tester's surroundings, not a release fault. The fix is the
+  lid open, or a display on a video output (a dummy HDMI plug would do),
+  which keeps macOS in clamshell mode with a screen.
+
+Separately, from 19:29 to 22:16 UTC on 6 Dec four runs ended before their
+first target because the board check (`labrador-cli update-firmware` in
+`qamac`) found no board; the board was back at about 23:15 UTC. The tester's
+logs don't show what took it away.
+
 ## Assumptions made while the owner was asleep (2026-11-24)
 
 - SG2 in the screenshot tour runs at 557 Hz, a second frequency whose period

@@ -286,6 +286,12 @@ labrador repo. The server depends only on this:
   the admin account's `~/.ssh/authorized_keys`, with `restrict`, a `from=`
   that names only the host of the bot's VM, and the forced command
   `/usr/local/bin/qa-deploy` (see "Deploying to the tester").
+- The macOS target needs the built-in display on, so the lid stays open.
+  `disablesleep` is set by hand, so the Mac keeps running with the lid
+  closed, but macOS then has no display at all, and the app stalls as soon
+  as its screenshot tour starts; the runner stops it after its 10 minutes
+  without progress. Every macOS target from 6 to 8 Dec 2026 failed that way
+  (FINDINGS.md).
 - LAN firewall (bootstrap.sh, since 2026-12-01; owner: "pf sensible"): pf
   blocks every connection the tester or its VMs would start to a private,
   link-local, multicast or broadcast address (the home LAN and its router
