@@ -74,17 +74,18 @@ within seconds and decides; until then it is listed in /api/status's pending[]. 
 queue.items[] holds it with a status: queued, running, done (with the run's run_id
 and result), failed (its run never started; message says why), cancelled or rejected
 (message says why). queue.actions[] records what came of cancel and stop requests,
-done or rejected, with a message. Runs take turns with the release poll, one at a
-time, so a queued request can wait for hours behind a full release run. A stopped
+done or rejected, with a message. Runs take turns one at a time, and a new release
+found by the tester's poll (every 15 minutes) is tested before anything in the queue
+starts, so a queued request can wait for hours behind a full release run. A stopped
 run finishes the target it is on cleanly (its result is "stopped") and doesn't start
 the rest, which takes a minute or two.
 
 Every queue item has a priority, "normal" or "low", and everything queued through
 this site is normal. Low-priority items are the owner's background exploration,
 queued from the tester itself, and the 10-request cap doesn't count them. One starts
-only when no normal item is waiting, so your request goes ahead of every waiting low
-one. A low-priority run that has already started is never interrupted: your request
-starts as soon as it ends.
+only when no normal item is waiting and the poll isn't waiting to test a new release,
+so your request goes ahead of every waiting low one. A low-priority run that has
+already started is never interrupted: your request starts as soon as it ends.
 
 How to review a run:
 1. Start from /api/runs/latest. A target whose result isn't "pass" has

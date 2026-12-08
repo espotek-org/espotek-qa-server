@@ -16,7 +16,9 @@ and stop requests are recorded as actions, done or rejected.
 Every item has a priority, "normal" or "low" (spool.py). The next item to start is the
 oldest normal one waiting, or when none is, the oldest low one. Nothing is preempted: a
 normal request that arrives while a low-priority run is going waits for it to end, and
-then starts before every low one."""
+then starts before every low one. A new release goes before both: while `qa poll` holds
+the poll lock (it has found a new release and waits to test it, or is testing it), nothing
+starts from the queue."""
 
 from __future__ import annotations
 
@@ -63,6 +65,7 @@ class Dispatcher:
         self.child_item: dict | None = None
         self.cancel_requested = False
         self.terminating = False
+        self.deferring_to_poll = False  # only so that the wait for a poll is logged once
         self._published: str | None = None
 
     def migrate_priorities(self) -> None:
@@ -216,6 +219,14 @@ class Dispatcher:
         item = self.next_item_or_none()
         if item is None or locks.is_held(self.paths.run_lock):
             return
+        # A poll that has found a new release holds the poll lock until its run ends, and goes
+        # first: when the run it waited behind ends, it is the next to take the run lock.
+        if locks.is_held(self.paths.poll_waiting):
+            if not self.deferring_to_poll:
+                log("the poll is waiting to test a new release, so nothing starts from the queue until it has")
+            self.deferring_to_poll = True
+            return
+        self.deferring_to_poll = False
         request = RunRequest.from_json(item["request"])
         self.paths.queue_logs.mkdir(parents=True, exist_ok=True)
         # The child's stdout (its run directory, printed at the end) and stderr go to files, so

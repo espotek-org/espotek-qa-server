@@ -1,0 +1,87 @@
+"""`qa poll` goes ahead of the queue: from the moment it finds a new release until that
+release's run has ended it holds the poll lock, which keeps the dispatcher from starting
+anything (test_dispatch.py). The release lookup and the run are stand-ins here."""
+
+import json
+import signal
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from espotek_qa import cli, locks, release, runner, stop
+from espotek_qa.config import Paths
+from espotek_qa.locks import flock
+
+RELEASE = SimpleNamespace(tag="unified-continuous", commit="c" * 40, fingerprint="f" * 16)
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch) -> Path:
+    monkeypatch.setattr(cli, "PATHS", Paths(tmp_path))
+    monkeypatch.setattr(cli, "load_config", lambda: SimpleNamespace(release_repo="espotek-org/labrador",
+                                                                    release_tag="unified-continuous"))
+    monkeypatch.setattr(release, "fetch_release", lambda repo, tag: RELEASE)
+    for d in ("requests", "results.noindex", "state"):
+        (tmp_path / d).mkdir()
+    before = signal.getsignal(signal.SIGTERM)  # qa poll handles SIGTERM itself
+    yield tmp_path
+    signal.signal(signal.SIGTERM, before)
+
+
+@pytest.fixture
+def calls(monkeypatch) -> dict:
+    """What the poll did: whether it closed abandoned runs, and each run it started, with
+    whether the poll lock was held while it ran."""
+    calls: dict = {"closed": 0, "runs": []}
+
+    def close_abandoned_runs():
+        calls["closed"] += 1
+
+    monkeypatch.setattr(runner, "close_abandoned_runs", close_abandoned_runs)
+    return calls
+
+
+def run_release_standin(home: Path, calls: dict, result: str = "pass"):
+    def run_release(cfg, request):
+        calls["runs"].append({"origin": request.origin,
+                              "poll_lock_held": locks.is_held(home / "state" / "poll_waiting.lock")})
+        return SimpleNamespace(id="20261208-010203-ccccccc", release=RELEASE, summary={"result": result})
+    return run_release
+
+
+def poll() -> int:
+    args = cli.build_parser().parse_args(["poll"])
+    return args.fn(args)
+
+
+def test_a_new_release_holds_the_queue_until_its_run_has_ended(home: Path, calls: dict, monkeypatch):
+    monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
+    assert poll() == 0
+    assert calls == {"closed": 1, "runs": [{"origin": "poll", "poll_lock_held": True}]}
+    assert not locks.is_held(home / "state" / "poll_waiting.lock")
+    assert json.loads((home / "state" / "last_tested.json").read_text())["fingerprint"] == RELEASE.fingerprint
+
+
+def test_a_release_already_tested_holds_nothing(home: Path, calls: dict, monkeypatch):
+    monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
+    (home / "state" / "last_tested.json").write_text(json.dumps({"fingerprint": RELEASE.fingerprint}))
+    assert poll() == 0
+    assert calls == {"closed": 1, "runs": []}
+
+
+def test_the_poll_does_not_wait_for_a_run_in_progress_to_look_for_a_release(home: Path, calls: dict, monkeypatch):
+    monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
+    with flock(home / "state" / "run.lock", "run"):  # a queued run, say; it closed abandoned runs when it started
+        assert poll() == 0
+    assert calls == {"closed": 0, "runs": [{"origin": "poll", "poll_lock_held": True}]}
+
+
+def test_the_poll_lets_go_of_the_queue_when_it_is_stopped(home: Path, calls: dict, monkeypatch):
+    def stopped_while_waiting(cfg, request):
+        raise stop.RunStopped("stopped by SIGTERM")
+
+    monkeypatch.setattr(runner, "run_release", stopped_while_waiting)
+    assert poll() == stop.EXIT_STOPPED
+    assert not locks.is_held(home / "state" / "poll_waiting.lock")
+    assert not (home / "state" / "last_tested.json").exists()  # the next poll tries again

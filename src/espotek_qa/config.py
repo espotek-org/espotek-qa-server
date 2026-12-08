@@ -72,6 +72,14 @@ class Paths:
         return self.state / "run.lock"
 
     @property
+    def poll_waiting(self) -> Path:
+        """Held by `qa poll` from the moment it finds a new release until that release's run
+        has ended, and the dispatcher starts nothing from the queue while it is held. A lock
+        rather than a file naming the poll's pid, because a lock goes with its process however
+        that ends (a kill, a reboot), so it can't be left behind naming a pid that is reused."""
+        return self.state / "poll_waiting.lock"
+
+    @property
     def running(self) -> Path:
         """{"run_id", "pid"} of the run holding the run lock, while it holds it."""
         return self.state / "running.json"

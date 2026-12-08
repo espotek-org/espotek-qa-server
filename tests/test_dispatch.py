@@ -230,6 +230,39 @@ def test_low_priority_is_refused_from_any_account_but_the_spool_directorys_owner
                    "may queue at low priority, and this file has another owner"}
 
 
+def test_nothing_starts_while_the_poll_waits_to_test_a_new_release(home: Path, capsys):
+    d = dispatcher(home)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2), "low"))
+    with flock(home / "state" / "poll_waiting.lock", "poll"):  # held by `qa poll`
+        for _ in range(5):
+            d.step()
+        assert [item(d, i)["status"] for i in ("a" * 16, "b" * 16)] == ["queued", "queued"]
+        assert d.child is None and not d.idle()
+    err = capsys.readouterr().err
+    assert err.count("the poll is waiting to test a new release, so nothing starts from the queue until it has") == 1
+    drive(d, lambda: item(d, "b" * 16)["status"] == "done")
+    assert item(d, "a" * 16)["status"] == "done"
+
+
+def test_a_poll_that_died_holds_nothing_up(home: Path):
+    # a poll killed while it waited (SIGKILL, or the tester losing power) leaves nothing behind
+    holder = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); "
+                               "print('held', flush=True); time.sleep(60)", str(home / "state" / "poll_waiting.lock")],
+        stdout=subprocess.PIPE, text=True)
+    assert holder.stdout is not None and holder.stdout.readline() == "held\n"
+    d = dispatcher(home)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    d.step()
+    d.step()
+    assert item(d, "a" * 16)["status"] == "queued"
+    holder.kill()
+    holder.wait()
+    holder.stdout.close()
+    drive(d, lambda: item(d, "a" * 16)["status"] == "done")
+
+
 def test_a_queue_recorded_before_priorities_is_migrated_once(home: Path, capsys):
     old = {"id": "a" * 16, "request": request().to_json(), "status": "queued", "message": "", "queued_at": "q",
            "started_at": None, "finished_at": None, "run_id": None, "result": None}

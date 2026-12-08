@@ -83,30 +83,34 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
-    """Test the release if it changed since the last tested one (launchd runs this)."""
-    from . import stop
-    from .locks import flock
+    """Test the release if it changed since the last tested one (launchd runs this). A new
+    release goes ahead of the queue: from the moment the poll finds one until its run has
+    ended, the poll holds the poll lock, and the dispatcher starts nothing while it is held.
+    A queued run that is already going is not interrupted; the release's run starts when it
+    ends."""
+    from . import locks, stop
     from .release import fetch_release
     from .request import RunRequest, Source
     from .runner import close_abandoned_runs, run_release, write_json
 
     cfg = load_config()
     stop.install()
-    try:
-        with flock(PATHS.run_lock, "run", on_wait=stop.check):
+    # A run that holds the run lock closed the abandoned runs when it started, so the poll doesn't
+    # wait for it to end: that would keep the poll from looking for a release for as long as it ran.
+    with locks.flock_if_free(PATHS.run_lock) as free:
+        if free:
             close_abandoned_runs()
-    except stop.RunStopped:
-        log("stopped on request while waiting for the run lock")
-        return EXIT_STOPPED
     release = fetch_release(cfg.release_repo, cfg.release_tag)
     state_file = PATHS.state / "last_tested.json"
     if state_file.exists() and json.loads(state_file.read_text())["fingerprint"] == release.fingerprint:
         log(f"{release.tag} @ {release.commit[:12]} (fingerprint {release.fingerprint}) already tested")
         return 0
-    log(f"new release: {release.tag} @ {release.commit[:12]} (fingerprint {release.fingerprint})")
+    log(f"new release: {release.tag} @ {release.commit[:12]} (fingerprint {release.fingerprint}); "
+        "nothing starts from the queue until it has been tested")
     # The run fetches the release again once it holds the run lock, so record what it tested.
     try:
-        run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
+        with locks.flock(PATHS.poll_waiting, "poll", on_wait=stop.check):
+            run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
     except stop.RunStopped:
         log("stopped on request before the run started; the next poll tries again")
         return EXIT_STOPPED
@@ -263,8 +267,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = queue.add_parser("add", help="queue a run (the same options as qa run)")
     add_request_options(p)
     p.add_argument("--priority", choices=PRIORITIES, default="normal",
-                   help="normal (the default) or low: a low-priority run starts only when no normal request "
-                        "waits; only the tester's admin account may queue at low priority")
+                   help="normal (the default) or low: a low-priority run starts only when no normal request waits "
+                        "and no poll waits to test a new release; only the tester's admin account may queue at "
+                        "low priority")
     p.set_defaults(fn=cmd_queue_add, parser=p)
     p = queue.add_parser("list", help="what is queued and running, and what the dispatcher did lately")
     p.set_defaults(fn=cmd_queue_list)

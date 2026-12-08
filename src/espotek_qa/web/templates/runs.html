@@ -36,7 +36,7 @@
   </div>
 {% endmacro %}
 <h2 id="queue">Queue</h2>
-<p class="hint">In the order they will start: what is running, then the waiting requests, then the owner's low-priority background runs, which start only when nothing else is waiting.</p>
+<p class="hint">In the order they will start: what is running, then the waiting requests, then the owner's low-priority background runs, which start only when nothing else is waiting. A new release found by the tester's poll is tested before any of them.</p>
 <div class="panel">
   {% for c in status.pending %}
   <div class="box"><span class="pill pending">sent</span> {% if c.action == 'queue' %}{{ low_pill(c.priority) }} <span class="mono">{{ c.id }}</span>: {{ c.request | describe }}{% elif c.action == 'cancel' %}cancel <span class="mono">{{ c.id }}</span>{% elif c.action == 'stop' %}stop run <span class="mono">{{ c.run_id }}</span>{% else %}a request file the tester will refuse: {{ c.reason }}{% endif %}
@@ -72,7 +72,7 @@
 <details id="queue-form" style="margin-top: 16px;" {% if error %}open{% endif %}>
 <summary><b>Queue a run</b></summary>
 <form class="panel box" method="post" action="/queue" style="margin-top: 8px;">
-  <p class="hint" style="margin-top: 0;">Anyone can queue, cancel and stop runs here. At most {{ queue.max_queued }} requests can wait at once, not counting the owner's low-priority background runs, and a request identical to one already waiting (low-priority runs included) is refused. Runs take turns with the release poll, one at a time.</p>
+  <p class="hint" style="margin-top: 0;">Anyone can queue, cancel and stop runs here. At most {{ queue.max_queued }} requests can wait at once, not counting the owner's low-priority background runs, and a request identical to one already waiting (low-priority runs included) is refused. Runs take turns one at a time, and a new release found by the tester's poll is tested before anything queued starts.</p>
   <label>Build</label>
   <label class="check"><input type="radio" name="source" value="release" {% if form.source == 'release' %}checked{% endif %}> the published release</label>
   <label class="check"><input type="radio" name="source" value="qa-release" {% if form.source == 'qa-release' %}checked{% endif %}> a QA release branch</label>
