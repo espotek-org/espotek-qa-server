@@ -40,7 +40,8 @@ What it does, in order (rerunning it is safe and is how you deploy changes):
 5. Creates `qaweb`, an unprivileged account that runs the public-facing
    pieces: the results site and the Cloudflare tunnel.
 6. Creates `qamac`, the standard account the macOS target runs in, and makes
-   it the auto-login user (reboot once afterwards).
+   it the auto-login user (reboot once afterwards). A virtual display stays
+   up in its session, so the macOS target has a screen with the lid closed.
 7. Creates the request spool (`/Users/Shared/espotek-qa/requests`), which
    only `qaweb` may add files to, and installs four launchd services: the
    results site, the tunnel, the 15-minute release poll and the dispatcher,

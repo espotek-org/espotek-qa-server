@@ -1461,9 +1461,20 @@ not affected.
   display. Presumably it is blocked presenting frames (the app keeps vsync on
   under `--auto-qa`), but that is not confirmed.
 - No user meets this: with the lid closed and no display nobody is using the
-  GUI. It is the tester's surroundings, not a release fault. The fix is the
-  lid open, or a display on a video output (a dummy HDMI plug would do),
-  which keeps macOS in clamshell mode with a screen.
+  GUI. It is the tester's surroundings, not a release fault.
+- The fix that keeps the lid closed is a virtual display. An A/B on the
+  tester with its lid shut, holding the run and board locks, ran the release
+  DMG's own `--auto-qa` with two screenshot tests in `qamac`'s session. With
+  nothing else, `CGGetActiveDisplayList` returned no active display (the
+  built-in one online but asleep) and the tour hadn't started 154 s later.
+  With a 1920x1080 display from CoreGraphics' private `CGVirtualDisplay`
+  (what BetterDisplay and DeskPad use) active beside it, the tour finished
+  in 8.4 s, both tests passed, and the screenshots show live traces from the
+  board. bootstrap.sh now keeps that display up (`guest/macos/qa-display.m`).
+  The other ways out were a dummy HDMI plug, or making the lid sensor read
+  "open", which nobody documents for this model (its Hall sensor is reported
+  to sit in the right speaker assembly) and would leave the built-in panel
+  lit behind the closed lid.
 
 Separately, from 19:29 to 22:16 UTC on 6 Dec four runs ended before their
 first target because the board check (`labrador-cli update-firmware` in

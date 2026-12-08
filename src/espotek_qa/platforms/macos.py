@@ -35,14 +35,15 @@ APP = f"{HOME}/Applications/Labrador.app"
 BOARD_STAGE = "qa-board.noindex"
 
 # Everything a previous run (or a user) could have left behind. The first line is best effort.
-# The rest clears what a build could leave to run again, and fails the session if the one
-# launch agent qamac should have, bootstrap.sh's (it opens Tailscale at login), isn't root's
-# any more: a build that rewrote it would run at every login. Launch agents are unloaded and
-# deleted. A leftover process is one whose program, as the kernel has it (the first txt in
-# lsof; ps shows argv[0], which a program sets for itself), is outside macOS and Tailscale.app:
-# qamac's desktop session runs nothing else, so this takes the app, its helpers and any shell
-# or script interpreter (in /bin and /usr/bin) a run left running. It is a sweep for what a
-# run leaves behind, not a sandbox: a build that sets out to hide in qamac can outlast it.
+# The rest clears what a build could leave to run again, and fails the session if either launch
+# agent qamac should have, bootstrap.sh's two (one opens Tailscale at login, the other keeps the
+# virtual display up), isn't root's any more: a build that rewrote one would run at every login.
+# Other launch agents are unloaded and deleted. A leftover process is one whose program, as the
+# kernel has it (the first txt in lsof; ps shows argv[0], which a program sets for itself), is
+# outside macOS, Tailscale.app and the root-owned virtual display helper: qamac's desktop session
+# runs nothing else, so this takes the app, its helpers and any shell or script interpreter (in
+# /bin and /usr/bin) a run left running. It is a sweep for what a run leaves behind, not a
+# sandbox: a build that sets out to hide in qamac can outlast it.
 RESET = (
     "pkill -x labrador; pkill -x labrador-cli; "
     "for v in /Volumes/Labrador*; do [ -d \"$v\" ] && hdiutil detach -force \"$v\" >/dev/null; done; "
@@ -50,14 +51,16 @@ RESET = (
     "\"$HOME/Library/Saved Application State/\"com.espotek.* $HOME/Library/Preferences/com.espotek.* "
     "$HOME/Library/Caches/com.espotek.*; true\n"
     r"""la=$HOME/Library/LaunchAgents
-keep=$la/com.espotek.qa.tailscale.plist
-if [ -e "$keep" ] && [ "$(stat -f %u "$keep")" != 0 ]; then
-  echo "$keep is no longer owned by root: something running as $USER replaced it" >&2
-  exit 1
-fi
+keep="$la/com.espotek.qa.tailscale.plist $la/com.espotek.qa.display.plist"
+for k in $keep; do
+  if [ -e "$k" ] && [ "$(stat -f %u "$k")" != 0 ]; then
+    echo "$k is no longer owned by root: something running as $USER replaced it" >&2
+    exit 1
+  fi
+done
 for p in "$la"/*; do
   [ -e "$p" ] || [ -L "$p" ] || continue
-  [ "$p" = "$keep" ] && continue
+  case " $keep " in *" $p "*) continue ;; esac
   label=$(plutil -extract Label raw "$p" 2>/dev/null) && launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 &&
     launchctl bootout "gui/$(id -u)/$label"
   rm -rf "$p"
@@ -68,7 +71,7 @@ leftovers=$(lsof -nP -u "$USER" -a -d txt -Fpn | awk -v me=$$ '
   /^n/ && first {
     first = 0; exe = substr($0, 2)
     if (pid == me || exe ~ /^\/(System|usr\/libexec|usr\/sbin|Library\/Apple)\// ||
-        index(exe, "/Applications/Tailscale.app/") == 1) next
+        index(exe, "/Applications/Tailscale.app/") == 1 || exe == "/usr/local/libexec/espotek-qa-display") next
     print pid, exe
   }')
 while read -r pid exe; do

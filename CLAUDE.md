@@ -153,8 +153,9 @@ the next batch of new tests; that must not happen again.
    - macOS: natively on the host, in the dedicated standard account `qamac`
      (the auto-login console user), whose copy of the app and its data are
      wiped before and after every run, along with any launch agent or process
-     a run left behind (`RESET` in `platforms/macos.py`; it refuses to start a
-     session if the Tailscale launch agent is no longer root's)
+     a run left behind (`RESET` in `platforms/macos.py`; it leaves
+     bootstrap.sh's two launch agents and the virtual display helper alone, and
+     refuses to start a session if either agent is no longer root's)
 3. In the session the server installs the asset the way a user would and runs
    its own install checks (installer exit code, files, drivers, udev rule and
    permissions, the .deb's dependency closure, codesign/notarization, and
@@ -286,12 +287,17 @@ labrador repo. The server depends only on this:
   the admin account's `~/.ssh/authorized_keys`, with `restrict`, a `from=`
   that names only the host of the bot's VM, and the forced command
   `/usr/local/bin/qa-deploy` (see "Deploying to the tester").
-- The macOS target needs the built-in display on, so the lid stays open.
-  `disablesleep` is set by hand, so the Mac keeps running with the lid
-  closed, but macOS then has no display at all, and the app stalls as soon
-  as its screenshot tour starts; the runner stops it after its 10 minutes
-  without progress. Every macOS target from 6 to 8 Dec 2026 failed that way
-  (FINDINGS.md).
+- The macOS target needs an active display. `disablesleep` is set by hand,
+  so the Mac keeps running with the lid closed, but macOS then switches the
+  built-in panel off and has no active display, and the app stalls as soon
+  as its screenshot tour starts (every macOS target from 6 to 8 Dec 2026
+  failed that way; FINDINGS.md). Since 2026-12-08 bootstrap.sh keeps a
+  virtual 1920x1080 display active in `qamac`'s session
+  (`guest/macos/qa-display.m`, CoreGraphics' private `CGVirtualDisplay`,
+  built into `/usr/local/libexec/espotek-qa-display` and started by the
+  root-owned launch agent `com.espotek.qa.display`), so the lid can stay
+  closed. With the lid open there are two displays and the app opens on the
+  built-in one.
 - LAN firewall (bootstrap.sh, since 2026-12-01; owner: "pf sensible"): pf
   blocks every connection the tester or its VMs would start to a private,
   link-local, multicast or broadcast address (the home LAN and its router

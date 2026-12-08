@@ -244,6 +244,69 @@ PLIST
   sudo chown root:wheel "$MAC_HOME/Library/LaunchAgents/com.espotek.qa.tailscale.plist"
   sudo chmod 644 "$MAC_HOME/Library/LaunchAgents/com.espotek.qa.tailscale.plist"
 fi
+
+step "Virtual display in the $MAC_USER session, so the macOS target has a screen with the lid closed"
+# With the lid shut macOS switches the built-in panel off and has no active display, and the app
+# stops when its screenshot tour starts (FINDINGS.md, 2026-12-08). The helper and its launch agent
+# are root's, like the Tailscale agent, so a build running as qamac can't replace them, and the
+# macOS target's reset leaves both alone. clang's output differs from build to build, so the
+# installed copy of the source records what is built, and only a changed source rebuilds and
+# restarts it.
+DISPLAY_BIN=/usr/local/libexec/espotek-qa-display
+DISPLAY_LABEL=com.espotek.qa.display
+DISPLAY_AGENT="$MAC_HOME/Library/LaunchAgents/$DISPLAY_LABEL.plist"
+display_changed=0
+sudo mkdir -p /usr/local/libexec "$MAC_HOME/Library/LaunchAgents"
+sudo chown "$MAC_USER":staff "$MAC_HOME/Library/LaunchAgents"
+sudo -u "$MAC_USER" mkdir -p "$MAC_HOME/Library/Logs"
+if ! sudo cmp -s "$REPO_DIR/guest/macos/qa-display.m" "$DISPLAY_BIN.m"; then
+  display_build=$(mktemp -d)
+  clang -fobjc-arc -Wall -Werror -framework Foundation -framework CoreGraphics \
+    -o "$display_build/espotek-qa-display" "$REPO_DIR/guest/macos/qa-display.m"
+  sudo install -o root -g wheel -m 755 "$display_build/espotek-qa-display" "$DISPLAY_BIN"
+  sudo install -o root -g wheel -m 644 "$REPO_DIR/guest/macos/qa-display.m" "$DISPLAY_BIN.m"
+  rm -rf "$display_build"
+  display_changed=1
+fi
+display_plist=$(mktemp)
+cat > "$display_plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$DISPLAY_LABEL</string>
+  <key>ProgramArguments</key><array><string>$DISPLAY_BIN</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+  <key>StandardOutPath</key><string>$MAC_HOME/Library/Logs/espotek-qa-display.log</string>
+  <key>StandardErrorPath</key><string>$MAC_HOME/Library/Logs/espotek-qa-display.log</string>
+</dict></plist>
+PLIST
+if ! sudo cmp -s "$display_plist" "$DISPLAY_AGENT"; then
+  sudo install -o root -g wheel -m 644 "$display_plist" "$DISPLAY_AGENT"
+  display_changed=1
+fi
+rm -f "$display_plist"
+mac_uid=$(id -u "$MAC_USER")
+if sudo launchctl print "gui/$mac_uid" >/dev/null 2>&1; then
+  if [ "$display_changed" = 1 ] && sudo launchctl print "gui/$mac_uid/$DISPLAY_LABEL" >/dev/null 2>&1; then
+    sudo launchctl bootout "gui/$mac_uid/$DISPLAY_LABEL"
+    for _ in $(seq 1 30); do
+      sudo launchctl print "gui/$mac_uid/$DISPLAY_LABEL" >/dev/null 2>&1 || break
+      sleep 1
+    done
+  fi
+  sudo launchctl print "gui/$mac_uid/$DISPLAY_LABEL" >/dev/null 2>&1 || sudo launchctl bootstrap "gui/$mac_uid" "$DISPLAY_AGENT"
+  for _ in $(seq 1 10); do
+    pgrep -u "$MAC_USER" -x espotek-qa-display >/dev/null && break
+    sleep 1
+  done
+  pgrep -u "$MAC_USER" -x espotek-qa-display >/dev/null \
+    || die "the virtual display helper isn't running in $MAC_USER's session; see $MAC_HOME/Library/Logs/espotek-qa-display.log"
+  echo "virtual display helper running in $MAC_USER's session"
+else
+  echo "$MAC_USER isn't logged in yet: the virtual display starts with its first login"
+fi
 # The macOS target needs a desktop session: log this account in automatically at boot.
 # (sysadminctl -autologin fails over ssh with SACSetAutoLoginPassword error 22, so
 # write the login window's two settings directly: the user, and /etc/kcpassword.)
