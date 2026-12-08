@@ -136,7 +136,11 @@ qa run --level quick          # a partial run: the app's quick level (a few minu
 qa run --tests 'hw.gain,*_831hz' --repeat 20 --targets windows11
                               # just these tests (ids, dotted prefixes or globs), 20 times over
 qa queue add ...              # the same options, but queued behind whatever is running
-qa queue list                 # what is queued and running, and what came of recent requests
+qa queue add --priority low ...
+                              # background exploration: starts only when nothing else waits, and is
+                              # stopped after 50 minutes (see "The queue" below)
+qa queue list                 # what is queued and running, each item's priority, and what came of
+                              # recent requests
 qa queue cancel <id>          # cancel a queued request (one that has started is stopped)
 qa stop [run_id]              # stop a run cleanly, whoever started it (default: the one in progress)
 qa poll                       # what launchd runs: test the release if it changed
@@ -181,6 +185,29 @@ and a request identical to one already waiting is refused. The site never
 runs anything itself: it leaves each request in the spool for `qa dispatch`.
 Agents should read `/agents` there, which describes the JSON API, the
 controls included.
+
+### The queue
+
+Runs take turns one at a time, in this order:
+
+1. A new release. From the moment `qa poll` finds one until its run has ended,
+   the poll holds `state/poll_waiting.lock` and the dispatcher starts nothing
+   from the queue, so the release is tested as soon as the run in progress ends.
+2. Normal-priority requests, oldest first: everything queued through the site
+   or its API, and `qa queue add` by default. At most 10 wait at once.
+3. Low-priority requests, oldest first: the owner's background exploration,
+   queued with `qa queue add --priority low`. Only the tester's admin account
+   can queue at this priority (a spool file says `low` only if its owner is
+   the spool directory's owner), and at most 300 wait at once.
+
+Nothing is preempted, so a run that has started finishes before anything
+else starts, but a low-priority run has a hard time limit: 50 minutes after
+its `qa run` started the dispatcher asks it to stop, which ends it cleanly as
+`stopped` with a queue message saying it exceeded the limit, and if it is
+still running 10 minutes after that, the dispatcher kills its whole process
+group. A request identical to any waiting one is refused, whatever the
+priority of either. `qa queue list` and the front page show each item's
+priority.
 
 ## The tests
 

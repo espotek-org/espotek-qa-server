@@ -21,9 +21,11 @@ The results site has no login (owner's decision, 2026-11-24): Labrador is open
 source and the results hold nothing confidential. Its controls (queue, cancel,
 stop) are public too, for now (owner's decision, 2026-11-28), so they are
 limited: at most 10 requests wait, an identical request is refused, and a POST
-whose `Origin` names another site gets 403. It sends `noindex` and a
-`robots.txt` that disallows everything, because it is served from a slow
-MacBook.
+whose `Origin` names another site gets 403. Everything the site queues is
+normal priority; the owner's low-priority background runs, which only the
+tester's admin account can queue, have a cap of their own (step 7 below). It
+sends `noindex` and a `robots.txt` that disallows everything, because it is
+served from a slow MacBook.
 
 ## What the QA is for (owner, 2026-11-28)
 
@@ -135,6 +137,16 @@ the next batch of new tests; that must not happen again.
    other is a partial run, labelled as such, whose pass doesn't count as the
    release passing. The release is looked up once the run lock is held, so a
    request that waited tests the build that is current when it starts.
+   A new release goes ahead of the queue. The poll looks for one without
+   waiting for a run in progress (it closes abandoned runs only when the run
+   lock is free, since a run that holds it closed them when it started), and
+   from the moment it finds a new release until that release's run has ended
+   it holds `state/poll_waiting.lock`. The dispatcher starts nothing while
+   that lock is held, so when the run the poll waits behind ends, the poll is
+   the next to take the run lock. A queued run that is already going is not
+   interrupted. The marker is a lock rather than a file naming the poll's pid
+   because a lock goes with its process however that ends, so a killed poll or
+   a reboot leaves nothing behind.
 2. `qa run` downloads the release assets (sha256-verified against GitHub's
    digests) and tests each target in turn, holding the board lock
    (`/Users/Shared/labrador-board.lock`, an exclusive `flock(2)`; macOS has no
@@ -212,6 +224,12 @@ the next batch of new tests; that must not happen again.
    stopped while it waits for the run lock records nothing, the poll doesn't
    record a stopped run as tested, and both commands exit 143. While a run
    holds the run lock it records `{"run_id", "pid"}` in `state/running.json`.
+   The dispatcher stops a low-priority run at its time limit the same way
+   (step 7). Its last resort, when such a run is still going 10 minutes after
+   that SIGTERM, is SIGKILL to the run's whole process group; the next run
+   cleans up after it as after any `qa run` that died: `one_vm()` powers off
+   a VM left running, the macOS session's `RESET` clears the `qamac` account,
+   and `close_abandoned_runs()` closes the run and removes `running.json`.
 7. The site queues, cancels and stops runs without ever starting or signalling
    a process itself: as `qaweb` it drops a small JSON file into the spool,
    `/Users/Shared/espotek-qa/requests/` (`spool.py`), and `qa dispatch`
@@ -225,6 +243,31 @@ the next batch of new tests; that must not happen again.
    while the run lock is really held, so a stop works whoever started the
    run), and exits once the spool and the queue are empty. `qa queue
    add|list|cancel` and `qa stop` use the same spool.
+
+   Every queued request has a priority, `normal` or `low`. The site and the
+   API always queue at normal priority and the API accepts no priority;
+   `qa queue add --priority low` queues the owner's background exploration.
+   Only the tester's admin account may queue at low priority: a spool file
+   says `low` only if its owner (from the `fstat` of the opened file) is the
+   spool directory's owner, the admin account, and any other file that says
+   anything but `normal` is rejected. The site judges pending files the same
+   way. The next request to start is the oldest normal one waiting, or when
+   none is, the oldest low one; nothing is preempted, so a normal request that
+   arrives during a low-priority run starts when that run ends, ahead of every
+   low one. The cap of 10 counts waiting normal requests only, waiting low
+   ones have their own cap of 300 (`MAX_QUEUED_LOW`), and a request identical
+   to any waiting one is refused whatever either's priority. A low-priority
+   run has a hard wall-clock limit of 50 minutes from the start of its
+   `qa run` (`LOW_PRIORITY_LIMIT_S` in `spool.py`): past it the dispatcher
+   sends it SIGTERM once and the item's message says it exceeded the limit
+   (the run ends as `stopped` and the item as `done`, where a cancel would
+   leave it `cancelled`); if it is still running 10 minutes later
+   (`LOW_PRIORITY_KILL_AFTER_S`) the dispatcher kills its process group and
+   the item fails with a message saying so. Normal runs have only the
+   runner's own limits. A queue recorded before priorities existed has its
+   items made normal by a one-time, logged migration when the dispatcher
+   loads it, and bootstrap.sh starts the dispatcher once per deploy so that
+   this happens before the site reads the queue.
 
 ## The --auto-qa contract (implemented in espotek-org/labrador)
 
@@ -475,7 +518,10 @@ labrador repo. The server depends only on this:
 - `com.espotek.qa.dispatch` (launchd, admin account): `qa dispatch`, started
   whenever the spool has a file in it (`QueueDirectories`), at boot so a queue
   left by a reboot carries on (`RunAtLoad`), and again if it crashes; it logs
-  to `logs/dispatch.log`, and each `qa run` it starts to `logs/queue/<id>.log`
+  to `logs/dispatch.log`, and each `qa run` it starts to `logs/queue/<id>.log`.
+  bootstrap.sh also starts it once per deploy (`launchctl kickstart` without
+  `-k`, which leaves a running dispatcher alone), so that a one-time
+  migration of the queue's format is done before the site reads the queue
 - `com.espotek.qa.web` (account `qaweb`): the results site on 127.0.0.1:8890.
   `qaweb` can read the results directory and add files to the spool (an ACL
   for that one account, since `qamac` shares its group), and nothing else
@@ -625,8 +671,11 @@ path safety, the queue, cancel and stop controls, and a crawl of every link
 on every page of a results tree with a finished, a running and a stopped run
 and a queue), the run request from the command line to the app's arguments,
 the report merge and its live progress, stopping a run with real SIGTERMs
-through a stand-in platform, the spool's strict reading, the dispatcher's
-queue against a stand-in `qa run`, closing abandoned runs and the cache pruning. End-to-end behaviour is only proven by a real run on
+through a stand-in platform, the spool's strict reading (the low-priority
+owner check included), the dispatcher's queue against a stand-in `qa run`
+(priorities, both caps, the poll lock holding it, and the low-priority limit
+with its SIGTERM and its SIGKILL of a stand-in that ignores SIGTERM), `qa poll`
+with a stand-in release, closing abandoned runs and the cache pruning. End-to-end behaviour is only proven by a real run on
 the tester, and the live site by `uv run scripts/check_site.py
 https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
 
@@ -651,13 +700,17 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
 - bootstrap.sh restarts the results site every time and refuses to replace
   the app while a QA run, image build or VM shell holds the run or VM lock.
   A queued run holds the run lock like any other, so it blocks a deploy too;
-  `qa stop` (or the run page's stop control) ends it cleanly first.
+  `qa stop` (or the run page's stop control) ends it cleanly first. While
+  low-priority runs wait, though, the dispatcher starts the next one within
+  about two seconds of the run lock coming free, so a stop alone doesn't
+  make room for a deploy.
 - For experiments, narrow a run with `qa run --targets ...`. Never narrow
   `[run] platforms` in the tester's config.toml: from 24 to 28 Nov 2026 it
   was left at `["macos"]`, and every scheduled release test ran macOS alone.
-- Every `qa run` and `qa poll` first closes runs whose process died (shown as
-  errors, with when the tester last wrote to them), and every run deletes
-  cached release assets no run has used for 7 days.
+- Every `qa run` first closes runs whose process died (shown as errors, with
+  when the tester last wrote to them), and so does every `qa poll` that finds
+  the run lock free, and every run deletes cached release assets no run has
+  used for 7 days.
 
 ## Conventions
 - Python via **uv** only (`uv run`, `uv add`, `uv sync`), never pip or python
