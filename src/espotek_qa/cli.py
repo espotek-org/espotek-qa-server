@@ -63,17 +63,24 @@ def request_from_json_arg(p: argparse.ArgumentParser, args: argparse.Namespace):
 
 def cmd_run(args: argparse.Namespace) -> int:
     """Exits 0 if the run passed, 1 if it didn't, EXIT_STOPPED if it was stopped. Prints the
-    run's directory, unless it was stopped before it started (nothing is recorded then)."""
-    from . import stop
+    run's directory, unless it was stopped before it started (nothing is recorded then). A run
+    started by hand goes before the queue: it holds the hold lock while it waits for the run in
+    progress and while it runs, so the dispatcher starts nothing meanwhile. The dispatcher's
+    own child (--request-json) is the queue's run and takes no hold."""
+    from contextlib import nullcontext
+
+    from . import locks, stop
     from .runner import run_release
 
-    if args.request_json is not None:
-        request = request_from_json_arg(args.parser, args)
-    else:
+    by_hand = args.request_json is None
+    if by_hand:
         request = request_from_args(args.parser, args, "cli")
+    else:
+        request = request_from_json_arg(args.parser, args)
     stop.install()
     try:
-        run = run_release(load_config(), request)
+        with locks.flock(PATHS.hold, "hold", on_wait=stop.check) if by_hand else nullcontext():
+            run = run_release(load_config(), request)
     except stop.RunStopped:
         log("stopped on request before the run started; nothing was recorded")
         return EXIT_STOPPED
@@ -85,7 +92,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 def cmd_poll(args: argparse.Namespace) -> int:
     """Test the release if it changed since the last tested one (launchd runs this). A new
     release goes ahead of the queue: from the moment the poll finds one until its run has
-    ended, the poll holds the poll lock, and the dispatcher starts nothing while it is held.
+    ended, the poll holds the hold lock, and the dispatcher starts nothing while it is held.
     A queued run that is already going is not interrupted; the release's run starts when it
     ends."""
     from . import locks, stop
@@ -109,7 +116,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
         "nothing starts from the queue until it has been tested")
     # The run fetches the release again once it holds the run lock, so record what it tested.
     try:
-        with locks.flock(PATHS.poll_waiting, "poll", on_wait=stop.check):
+        with locks.flock(PATHS.hold, "hold", on_wait=stop.check):
             run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
     except stop.RunStopped:
         log("stopped on request before the run started; the next poll tries again")

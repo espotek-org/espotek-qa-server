@@ -12,6 +12,36 @@
 set -euo pipefail
 
 QA_HOME=/Users/Shared/espotek-qa
+
+# A deploy goes before the run queue (CLAUDE.md, "How a run works"): it holds the hold lock
+# for the whole of this script, so the dispatcher starts nothing from the queue meanwhile, and
+# first waits for the run in progress to end, at most 75 min (longer than a low-priority run
+# can last). The script runs again as a child of this perl, which holds the lock until the
+# child exits. macOS has no flock(1), so perl takes it (flock(2), like Python's fcntl.flock).
+if [ -z "${QA_BOOTSTRAP_HOLDING:-}" ]; then
+  mkdir -p "$QA_HOME/state"
+  QA_BOOTSTRAP_HOLDING=1 exec perl -MFcntl=:flock -e '
+    my ($hold, $run, @cmd) = @ARGV;
+    my $deadline = time + 75 * 60;
+    sub wait_for {
+      my ($path, $what, $keep) = @_;
+      open(my $fh, ">>", $path) or die "bootstrap: error: $path: $!\n";
+      my $said = 0;
+      until (flock($fh, LOCK_EX | LOCK_NB)) {
+        die "bootstrap: error: waited 75 min for $what; rerun later\n" if time > $deadline;
+        if (time - $said >= 60) { print STDERR "bootstrap: waiting for $what\n"; $said = time; }
+        sleep 5;
+      }
+      flock($fh, LOCK_UN) unless $keep;
+      return $fh;
+    }
+    my $held = wait_for($hold, "the hold lock (a new release being tested, a run started by hand, or another deploy)", 1);
+    wait_for($run, "the QA run in progress to end (nothing new starts from the queue meanwhile)", 0);
+    my $rc = system(@cmd);
+    exit($rc == -1 ? 1 : ($rc & 127) ? 128 + ($rc & 127) : $rc >> 8);
+  ' "$QA_HOME/state/hold.lock" "$QA_HOME/state/run.lock" "$0" "$@"
+fi
+
 WEB_USER=qaweb
 MAC_USER=qamac
 WEB_PORT=8890

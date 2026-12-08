@@ -190,9 +190,11 @@ controls included.
 
 Runs take turns one at a time, in this order:
 
-1. A new release. From the moment `qa poll` finds one until its run has ended,
-   the poll holds `state/poll_waiting.lock` and the dispatcher starts nothing
-   from the queue, so the release is tested as soon as the run in progress ends.
+1. A new release, a `qa run` started by hand, and a deploy. Each holds the hold
+   lock, `state/hold.lock` (the poll from the moment it finds a new release until
+   its run has ended, a hand-started run while it waits and runs, bootstrap.sh
+   from start to end), and the dispatcher starts nothing from the queue while it
+   is held, so they go as soon as the run in progress ends.
 2. Normal-priority requests, oldest first: everything queued through the site
    or its API, and `qa queue add` by default. At most 10 wait at once.
 3. Low-priority requests, oldest first: the owner's background exploration,

@@ -1,6 +1,6 @@
 """Cross-process locks (flock(2) on shared files, which macOS's fcntl locks also respect).
 
-Always take them in this order to stay deadlock-free: poll, run, board, VM. A lock taken
+Always take them in this order to stay deadlock-free: hold, run, board, VM. A lock taken
 without waiting (flock_if_free, is_held) can't deadlock and may be taken at any point."""
 
 from __future__ import annotations

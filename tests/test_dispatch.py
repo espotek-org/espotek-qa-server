@@ -237,17 +237,18 @@ def test_low_priority_is_refused_from_any_account_but_the_spool_directorys_owner
                    "may queue at low priority, and this file has another owner"}
 
 
-def test_nothing_starts_while_the_poll_waits_to_test_a_new_release(home: Path, capsys):
+def test_nothing_starts_while_the_hold_lock_is_held(home: Path, capsys):
     d = dispatcher(home)
     spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2), "low"))
-    with flock(home / "state" / "poll_waiting.lock", "poll"):  # held by `qa poll`
+    with flock(home / "state" / "hold.lock", "poll"):  # held by `qa poll`
         for _ in range(5):
             d.step()
         assert [item(d, i)["status"] for i in ("a" * 16, "b" * 16)] == ["queued", "queued"]
         assert d.child is None and not d.idle()
     err = capsys.readouterr().err
-    assert err.count("the poll is waiting to test a new release, so nothing starts from the queue until it has") == 1
+    assert err.count("the hold lock is held (a new release to test, a run started by hand, or a deploy), "
+                     "so nothing starts from the queue until it is let go") == 1
     drive(d, lambda: item(d, "b" * 16)["status"] == "done")
     assert item(d, "a" * 16)["status"] == "done"
 
@@ -256,7 +257,7 @@ def test_a_poll_that_died_holds_nothing_up(home: Path):
     # a poll killed while it waited (SIGKILL, or the tester losing power) leaves nothing behind
     holder = subprocess.Popen(
         [sys.executable, "-c", "import fcntl, sys, time; f = open(sys.argv[1], 'a'); fcntl.flock(f, fcntl.LOCK_EX); "
-                               "print('held', flush=True); time.sleep(60)", str(home / "state" / "poll_waiting.lock")],
+                               "print('held', flush=True); time.sleep(60)", str(home / "state" / "hold.lock")],
         stdout=subprocess.PIPE, text=True)
     assert holder.stdout is not None and holder.stdout.readline() == "held\n"
     d = dispatcher(home)

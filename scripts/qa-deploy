@@ -10,10 +10,10 @@
 #
 #   ssh <tester> deploy <40-character commit hash>
 #
-# bootstrap.sh refuses to replace the app while a QA run, image build or VM shell
-# holds the run or VM lock, so a deploy that arrives during a run fails with that
-# message and is asked for again once the tester is idle. Everything it prints also
-# goes to logs/deploy.log.
+# bootstrap.sh goes before the run queue: it holds the hold lock, so nothing new
+# starts from the queue, and waits (at most 75 min) for the run in progress to end.
+# It refuses at once while an image build or VM shell holds the VM lock. Everything it
+# prints also goes to logs/deploy.log.
 set -euo pipefail
 
 QA_HOME=/Users/Shared/espotek-qa

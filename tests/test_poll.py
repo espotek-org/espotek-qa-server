@@ -1,5 +1,5 @@
 """`qa poll` goes ahead of the queue: from the moment it finds a new release until that
-release's run has ended it holds the poll lock, which keeps the dispatcher from starting
+release's run has ended it holds the hold lock, which keeps the dispatcher from starting
 anything (test_dispatch.py). The release lookup and the run are stand-ins here."""
 
 import json
@@ -32,7 +32,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
 @pytest.fixture
 def calls(monkeypatch) -> dict:
     """What the poll did: whether it closed abandoned runs, and each run it started, with
-    whether the poll lock was held while it ran."""
+    whether the hold lock was held while it ran."""
     calls: dict = {"closed": 0, "runs": []}
 
     def close_abandoned_runs():
@@ -45,8 +45,9 @@ def calls(monkeypatch) -> dict:
 def run_release_standin(home: Path, calls: dict, result: str = "pass"):
     def run_release(cfg, request):
         calls["runs"].append({"origin": request.origin,
-                              "poll_lock_held": locks.is_held(home / "state" / "poll_waiting.lock")})
-        return SimpleNamespace(id="20261208-010203-ccccccc", release=RELEASE, summary={"result": result})
+                              "hold_held": locks.is_held(home / "state" / "hold.lock")})
+        return SimpleNamespace(id="20261208-010203-ccccccc", dir=home / "results.noindex" / "20261208-010203-ccccccc",
+                               release=RELEASE, summary={"result": result})
     return run_release
 
 
@@ -58,8 +59,8 @@ def poll() -> int:
 def test_a_new_release_holds_the_queue_until_its_run_has_ended(home: Path, calls: dict, monkeypatch):
     monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
     assert poll() == 0
-    assert calls == {"closed": 1, "runs": [{"origin": "poll", "poll_lock_held": True}]}
-    assert not locks.is_held(home / "state" / "poll_waiting.lock")
+    assert calls == {"closed": 1, "runs": [{"origin": "poll", "hold_held": True}]}
+    assert not locks.is_held(home / "state" / "hold.lock")
     assert json.loads((home / "state" / "last_tested.json").read_text())["fingerprint"] == RELEASE.fingerprint
 
 
@@ -74,7 +75,7 @@ def test_the_poll_does_not_wait_for_a_run_in_progress_to_look_for_a_release(home
     monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
     with flock(home / "state" / "run.lock", "run"):  # a queued run, say; it closed abandoned runs when it started
         assert poll() == 0
-    assert calls == {"closed": 0, "runs": [{"origin": "poll", "poll_lock_held": True}]}
+    assert calls == {"closed": 0, "runs": [{"origin": "poll", "hold_held": True}]}
 
 
 def test_the_poll_lets_go_of_the_queue_when_it_is_stopped(home: Path, calls: dict, monkeypatch):
@@ -83,5 +84,26 @@ def test_the_poll_lets_go_of_the_queue_when_it_is_stopped(home: Path, calls: dic
 
     monkeypatch.setattr(runner, "run_release", stopped_while_waiting)
     assert poll() == stop.EXIT_STOPPED
-    assert not locks.is_held(home / "state" / "poll_waiting.lock")
+    assert not locks.is_held(home / "state" / "hold.lock")
     assert not (home / "state" / "last_tested.json").exists()  # the next poll tries again
+
+
+def run_by_hand(argv: list[str]) -> int:
+    args = cli.build_parser().parse_args(["run", *argv])
+    return args.fn(args)
+
+
+def test_a_run_started_by_hand_holds_the_queue_while_it_waits_and_runs(home: Path, calls: dict, monkeypatch):
+    monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
+    assert run_by_hand(["--targets", "linux-deb", "--tests", "hw.gain"]) == 0
+    assert calls["runs"] == [{"origin": "cli", "hold_held": True}]
+    assert not locks.is_held(home / "state" / "hold.lock")
+
+
+def test_the_dispatchers_own_run_takes_no_hold(home: Path, calls: dict, monkeypatch):
+    from espotek_qa.request import RunRequest, Source
+
+    monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
+    request = RunRequest(Source("qa-release", "qa/explore"), targets=("macos",), tests=("explore.edges",))
+    assert run_by_hand(["--request-json", json.dumps(request.to_json())]) == 0
+    assert calls["runs"] == [{"origin": "cli", "hold_held": False}]

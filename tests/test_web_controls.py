@@ -240,7 +240,7 @@ def test_controls_are_documented_for_agents(client):
 def test_agents_are_told_what_low_priority_means(client):
     text = " ".join(client.get("/agents").get_data(as_text=True).split())
     assert "Low-priority items are the owner's background exploration" in text
-    assert "One starts only when no normal item is waiting and the poll isn't waiting to test a new release" in text
+    assert "only when no normal item is waiting and nothing that goes before the queue is waiting" in text
     assert ("each low-priority run has a hard time limit: 50 minutes after it started it is asked to stop" in text)
     assert "if it is still running 10 minutes after that, it is killed" in text
 

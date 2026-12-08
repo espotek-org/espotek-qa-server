@@ -83,8 +83,9 @@ the rest, which takes a minute or two.
 Every queue item has a priority, "normal" or "low", and everything queued through
 this site is normal. Low-priority items are the owner's background exploration,
 queued from the tester itself, and the 10-request cap doesn't count them. One starts
-only when no normal item is waiting and the poll isn't waiting to test a new release,
-so your request goes ahead of every waiting low one. A low-priority run that has
+only when no normal item is waiting and nothing that goes before the queue is waiting
+(a new release to test, a run started on the tester itself, a deploy), so your request
+goes ahead of every waiting low one. A low-priority run that has
 already started is not interrupted for your request, which starts as soon as it ends,
 and each low-priority run has a hard time limit: {{ low_limit_min }} minutes after it
 started it is asked to stop (it ends cleanly with result "stopped", and its queue

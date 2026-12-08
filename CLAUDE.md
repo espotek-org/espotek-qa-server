@@ -141,12 +141,13 @@ the next batch of new tests; that must not happen again.
    waiting for a run in progress (it closes abandoned runs only when the run
    lock is free, since a run that holds it closed them when it started), and
    from the moment it finds a new release until that release's run has ended
-   it holds `state/poll_waiting.lock`. The dispatcher starts nothing while
-   that lock is held, so when the run the poll waits behind ends, the poll is
-   the next to take the run lock. A queued run that is already going is not
-   interrupted. The marker is a lock rather than a file naming the poll's pid
-   because a lock goes with its process however that ends, so a killed poll or
-   a reboot leaves nothing behind.
+   it holds the hold lock, `state/hold.lock`. A `qa run` started by hand
+   holds it too while it waits and runs, and so does a deploy (bootstrap.sh)
+   from start to end. The dispatcher starts nothing while that lock is held,
+   so when the run the holder waits behind ends, the holder goes next. A
+   queued run that is already going is not interrupted. The marker is a lock
+   rather than a file naming a pid because a lock goes with its process
+   however that ends, so a killed poll or a reboot leaves nothing behind.
 2. `qa run` downloads the release assets (sha256-verified against GitHub's
    digests) and tests each target in turn, holding the board lock
    (`/Users/Shared/labrador-board.lock`, an exclusive `flock(2)`; macOS has no
@@ -697,13 +698,14 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
   `master`, checks it out clean and runs `./bootstrap.sh --skip-vms` from
   it. What it does goes to `logs/deploy.log`. Only code that is on GitHub's
   `master` goes out this way, and the key can do nothing else.
-- bootstrap.sh restarts the results site every time and refuses to replace
-  the app while a QA run, image build or VM shell holds the run or VM lock.
-  A queued run holds the run lock like any other, so it blocks a deploy too;
-  `qa stop` (or the run page's stop control) ends it cleanly first. While
-  low-priority runs wait, though, the dispatcher starts the next one within
-  about two seconds of the run lock coming free, so a stop alone doesn't
-  make room for a deploy.
+- bootstrap.sh restarts the results site every time. A deploy goes before
+  the queue: bootstrap.sh holds the hold lock (`state/hold.lock`) from its
+  first line to its last, so the dispatcher starts nothing meanwhile, and
+  first waits for the run in progress to end, at most 75 minutes (longer
+  than a low-priority run can last), saying once a minute what it waits
+  for. A run that takes longer is ended with `qa stop` (or the run page's
+  stop control) first. It still refuses at once while an image build or VM
+  shell holds the VM lock.
 - For experiments, narrow a run with `qa run --targets ...`. Never narrow
   `[run] platforms` in the tester's config.toml: from 24 to 28 Nov 2026 it
   was left at `["macos"]`, and every scheduled release test ran macOS alone.
