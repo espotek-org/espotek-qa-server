@@ -7,7 +7,9 @@ public, 2026-11-28). It runs as the unprivileged `qaweb` account, which can read
 results directory and add files to one spool directory, and that is all it does: it never
 starts or signals a process and never reads the tester's config. It checks a request with
 the same code the dispatcher uses, so that most mistakes get a specific answer at once,
-writes it to the spool, and `qa dispatch` (the admin account) decides and acts.
+writes it to the spool, and `qa dispatch` (the admin account) decides and acts. What it
+queues is always normal priority: low priority is for the owner's background runs, queued
+from the tester's admin account (spool.py).
 """
 
 from __future__ import annotations
@@ -143,10 +145,12 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
             return {"updated_at": None, "max_queued": spool.MAX_QUEUED, "items": [], "actions": []}
         return load("queue.json")
 
-    def waiting(view: dict, pending: list[spool.Command | spool.Rejected]) -> list[tuple[str, RunRequest]]:
-        """The requests waiting for their turn: queued by the dispatcher, or still in the spool."""
-        return ([(i["id"], RunRequest.from_json(i["request"])) for i in view["items"] if i["status"] == "queued"]
-                + [(c.id, c.request) for c in pending if isinstance(c, spool.Queue)])
+    def waiting(view: dict, pending: list[spool.Command | spool.Rejected]) -> list[tuple[str, RunRequest, str]]:
+        """The requests waiting for their turn, with their priorities: queued by the dispatcher,
+        or still in the spool."""
+        return ([(i["id"], RunRequest.from_json(i["request"]), i["priority"])
+                 for i in view["items"] if i["status"] == "queued"]
+                + [(c.id, c.request, c.priority) for c in pending if isinstance(c, spool.Queue)])
 
     def status() -> dict:
         return {"running": running(), "queue": queue_view(),
@@ -192,11 +196,11 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
             req = request_from_form(request.form)
         except ValueError as e:
             return home(form=request.form, error=f"Not queued: {e}."), 400
-        refusal = spool.queue_refusal_or_none(req, waiting(queue_view(), spool.pending(spool_dir)))
+        refusal = spool.queue_refusal_or_none(req, "normal", waiting(queue_view(), spool.pending(spool_dir)))
         if refusal is not None:
             return home(form=request.form, error=f"Not queued: {refusal}."), 409
         item_id = spool.new_id()
-        spool.write(spool_dir, spool.Queue(item_id, req))
+        spool.write(spool_dir, spool.Queue(item_id, req, "normal"))
         return redirect(f"/?queued={item_id}#queue", 303)
 
     @app.post("/queue/<item_id>/cancel")
@@ -314,11 +318,11 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
             req = request_from_api(request.get_json(force=True, silent=True))  # None for a body that isn't JSON
         except ValueError as e:
             return api_error(400, str(e))
-        refusal = spool.queue_refusal_or_none(req, waiting(queue_view(), spool.pending(spool_dir)))
+        refusal = spool.queue_refusal_or_none(req, "normal", waiting(queue_view(), spool.pending(spool_dir)))
         if refusal is not None:
             return api_error(409, refusal)
         item_id = spool.new_id()
-        spool.write(spool_dir, spool.Queue(item_id, req))
+        spool.write(spool_dir, spool.Queue(item_id, req, "normal"))
         return jsonify({"id": item_id, "status": "sent", "request": req.to_json()}), 202
 
     @app.post("/api/queue/<item_id>/cancel")

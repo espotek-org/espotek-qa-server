@@ -1,10 +1,12 @@
 """Queueing, cancelling and stopping runs from the results site. The site only writes spool
 files; these tests read back what it wrote."""
 
+import os
 from pathlib import Path
 
 import pytest
-from results_tree import QUEUED, RUNNING, STOPPED, build
+from markupsafe import escape
+from results_tree import LOW_QUEUED, QUEUED, RUNNING, STOPPED, build
 
 from espotek_qa import spool
 from espotek_qa.request import RunRequest, Source
@@ -41,9 +43,19 @@ def test_the_home_page_shows_the_queue_and_the_form(client):
     assert f'<a class="mono" href="/runs/{STOPPED}">' in page
     assert "the request file was refused: not JSON" in page
     assert '<input type="checkbox" name="targets" value="windows7-x86"' in page
-    assert "At most 10 requests can wait at once" in page
+    assert "At most 10 requests can wait at once, not counting the owner's low-priority background runs" in page
     # suggestions from the newest full run that finished, without the server's own checks
     assert '<option value="hw.trigger.ch1_rising">' in page and "install.files" not in page
+
+
+def test_the_queue_shows_low_priority_runs_after_the_rest_and_marked(client):
+    page = client.get("/").get_data(as_text=True)
+    # queued before QUEUED, but listed (and started) after it
+    assert page.index(f'action="/queue/{QUEUED}/cancel"') < page.index(f'action="/queue/{LOW_QUEUED}/cancel"')
+    low = page[page.index("<summary>1 low-priority background run waiting</summary>"):]
+    assert ('<span class="pill queued">queued</span> <span class="pill low">low priority</span> '
+            f'<span class="mono">{LOW_QUEUED}</span>: quick level, tests hw.stream.*, 20 times') in low
+    assert page.count('<span class="pill low">low priority</span>') == 1
 
 
 def test_queueing_a_run_writes_one_request_and_redirects(client, spool_dir: Path):
@@ -53,9 +65,29 @@ def test_queueing_a_run_writes_one_request_and_redirects(client, spool_dir: Path
     assert spool.ID.fullmatch(item_id)
     assert sent(spool_dir) == [spool.Queue(item_id, RunRequest(
         Source("release", None), targets=("windows11", "macos"), level="quick", tests=("hw.gain", "*_831hz"),
-        repeat=5, origin="web"))]
+        repeat=5, origin="web"), "normal")]
     page = client.get(resp.headers["Location"]).get_data(as_text=True)
     assert f"Request {item_id} was sent." in page
+
+
+def test_the_site_only_queues_at_normal_priority(client, spool_dir: Path):
+    assert client.post("/queue", data=FORM | {"priority": "low"}).status_code == 303
+    assert [c.priority for c in sent(spool_dir)] == ["normal"]
+    resp = client.post("/api/queue", json={"source": {"kind": "release", "ref": None}, "priority": "low"})
+    assert resp.status_code == 400 and resp.get_json()["error"].startswith("unknown keys ['priority']")
+    assert len(sent(spool_dir)) == 1
+
+
+def test_a_low_priority_file_from_another_account_shows_as_refused(client, spool_dir: Path, monkeypatch):
+    # what the site (account qaweb) sees of a low-priority file that it, not the admin account, wrote
+    monkeypatch.setattr(spool, "spool_owner_uid", lambda d: os.getuid() + 1)
+    spool.write(spool_dir, spool.Queue("e" * 16, RunRequest(Source("release", None), origin="web"), "low"))
+    refused = {"action": "refused", "id": "e" * 16,
+               "reason": "only the tester's admin account (the spool directory's owner) may queue at low priority, "
+                         "and this file has another owner"}
+    assert refused in client.get("/api/status").get_json()["pending"]
+    assert f"a request file the tester will refuse: {escape(refused['reason'])}" in client.get("/").get_data(
+        as_text=True)
 
 
 def test_a_qa_release_branch_and_no_targets(client, spool_dir: Path):
@@ -93,7 +125,7 @@ def test_an_identical_request_is_refused(client, spool_dir: Path):
 
 
 def test_an_eleventh_request_is_refused(client, spool_dir: Path):
-    for i in range(2, 11):  # the tree has one waiting already
+    for i in range(2, 11):  # the tree has one waiting already, and one at low priority, which isn't counted
         assert client.post("/queue", data=FORM | {"repeat": str(i)}).status_code == 303
     resp = client.post("/queue", data=FORM | {"repeat": "11"})
     assert resp.status_code == 409
@@ -148,7 +180,7 @@ def test_api_queue(client, spool_dir: Path):
     assert resp.status_code == 202
     body = resp.get_json()
     assert body["status"] == "sent" and body["request"]["origin"] == "web" and body["request"]["level"] == "standard"
-    assert sent(spool_dir) == [spool.Queue(body["id"], RunRequest.from_json(body["request"]))]
+    assert sent(spool_dir) == [spool.Queue(body["id"], RunRequest.from_json(body["request"]), "normal")]
     again = client.post("/api/queue", json={"source": {"kind": "qa-release", "ref": "qa/x"}, "tests": ["hw.gain"],
                                             "repeat": 3})
     assert again.status_code == 409 and "identical request" in again.get_json()["error"]
@@ -182,7 +214,8 @@ def test_api_cancel_and_stop(client, spool_dir: Path):
 def test_api_status_has_the_queue(client):
     body = client.get("/api/status").get_json()
     assert [r["run_id"] for r in body["running"]] == [RUNNING]
-    assert [i["status"] for i in body["queue"]["items"]] == ["done", "rejected", "running", "queued"]
+    assert [(i["status"], i["priority"]) for i in body["queue"]["items"]] == [
+        ("done", "normal"), ("rejected", "normal"), ("running", "normal"), ("queued", "low"), ("queued", "normal")]
     assert body["pending"] == [{"action": "cancel", "id": "0" * 15 + "8"}]
 
 

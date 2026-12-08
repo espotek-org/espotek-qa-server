@@ -60,8 +60,9 @@ Controls (POST, JSON in and out; all public):
                                   dotted prefixes or globs; repeat 1 to 200 (default 1).
                                   A qa-release source names a branch, "ref": "qa/<name>".
                                   202 {"id", "status": "sent", "request"}; 400 {"error"}
-                                  for a bad request; 409 {"error"} when 10 requests are
-                                  already waiting or an identical one is.
+                                  for a bad request; 409 {"error"} when 10 normal-priority
+                                  requests are already waiting, or when an identical
+                                  request is waiting at either priority.
   POST /api/queue/<id>/cancel     cancel a waiting request; one that has started has its
                                   run stopped. 202 {"id", "status": "sent"}
   POST /api/runs/<run_id>/stop    stop a running run, whoever started it. 202, or 409 if
@@ -77,6 +78,13 @@ done or rejected, with a message. Runs take turns with the release poll, one at 
 time, so a queued request can wait for hours behind a full release run. A stopped
 run finishes the target it is on cleanly (its result is "stopped") and doesn't start
 the rest, which takes a minute or two.
+
+Every queue item has a priority, "normal" or "low", and everything queued through
+this site is normal. Low-priority items are the owner's background exploration,
+queued from the tester itself, and the 10-request cap doesn't count them. One starts
+only when no normal item is waiting, so your request goes ahead of every waiting low
+one. A low-priority run that has already started is never interrupted: your request
+starts as soon as it ends.
 
 How to review a run:
 1. Start from /api/runs/latest. A target whose result isn't "pass" has

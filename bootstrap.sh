@@ -430,6 +430,11 @@ install_daemon com.espotek.qa.dispatch <<EOF
   <key>StandardErrorPath</key><string>$QA_HOME/logs/dispatch.log</string>
 </dict></plist>
 EOF
+# Start the dispatcher once with the code just deployed, so that it brings the queue it keeps up
+# to date (a one-time migration, such as giving the items of an older queue a priority) before
+# the site reads it. It exits by itself once there is nothing to do. Without -k this leaves a
+# dispatcher that is already running alone, along with the run it may have started.
+sudo launchctl kickstart system/com.espotek.qa.dispatch
 
 step "LAN firewall: the tester starts no connection to the network it sits on"
 # The tester runs unreleased builds, so pf blocks every connection it or its VMs would start to

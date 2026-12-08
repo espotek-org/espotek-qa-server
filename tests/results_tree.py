@@ -5,9 +5,9 @@ VM screens and a NaN measurement, a macOS target without VM logs, a target whose
 broke, and one that ended without a report. RUNNING is a partial run in progress: a Windows
 target halfway through a schema 3 report repeated three times, and a target still pending.
 STOPPED was stopped on request during its first target, so its second never started. The
-reports of both are written by the runner's own code. The queue holds a waiting request,
-the one RUNNING is running, finished and rejected ones and the dispatcher's actions, and
-the spool a cancel the dispatcher hasn't read yet."""
+reports of both are written by the runner's own code. The queue holds a waiting request and
+an older one waiting at low priority, the one RUNNING is running, finished and rejected
+ones and the dispatcher's actions, and the spool a cancel the dispatcher hasn't read yet."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from espotek_qa.runner import index_entry, write_target_report
 RUNNING = "20261128-090000-ddddddd"
 STOPPED = "20261128-070000-ddddddd"
 QUEUED = "0" * 15 + "1"
+LOW_QUEUED = "0" * 15 + "a"  # waiting at low priority, queued before QUEUED but starting after it
 COUNTS = {"pass": 1, "fail": 1, "skip": 0, "error": 0}
 RELEASE = {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-11-27T00:00:00Z",
            "assets": {"Labrador-for-Windows.exe": {"size": 4e7, "sha256": "a" * 64, "updated_at": "2026-11-27T00:00"}}}
@@ -162,9 +163,10 @@ def stopped_run(results: Path) -> dict:
     return summary
 
 
-def queue_item(item_id: str, status: str, request: dict, **fields) -> dict:
-    return {"id": item_id, "request": request, "status": status, "message": "", "queued_at": "2026-11-28T08:00:00+00:00",
-            "started_at": None, "finished_at": None, "run_id": None, "result": None} | fields
+def queue_item(item_id: str, status: str, request: dict, priority: str = "normal", **fields) -> dict:
+    return {"id": item_id, "request": request, "priority": priority, "status": status, "message": "",
+            "queued_at": "2026-11-28T08:00:00+00:00", "started_at": None, "finished_at": None, "run_id": None,
+            "result": None} | fields
 
 
 def queue(results: Path) -> None:
@@ -177,6 +179,8 @@ def queue(results: Path) -> None:
         queue_item("0" * 15 + "6", "rejected", quick, message="an identical request (0000000000000001) is already "
                    "waiting in the queue", finished_at="2026-11-28T08:01:00+00:00"),
         queue_item("0" * 15 + "7", "running", RUNNING_REQUEST, started_at="2026-11-28T09:00:00+00:00"),
+        queue_item(LOW_QUEUED, "queued", quick | {"tests": ["hw.stream.*"], "repeat": 20}, "low",
+                   queued_at="2026-11-28T07:00:00+00:00"),
         queue_item(QUEUED, "queued", quick)],
                                    "actions": [
         {"at": "2026-11-28T07:20:00+00:00", "action": "stop", "subject": STOPPED, "status": "done",

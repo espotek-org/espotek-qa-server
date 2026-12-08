@@ -1,6 +1,7 @@
 """`qa dispatch` against a scratch QA home. The child `qa run` is a stand-in that behaves like
 one as far as the dispatcher can tell: it holds the run lock, records state/running.json,
-writes a run.json, prints the run's directory, and stops cleanly on SIGTERM."""
+writes a run.json, prints the run's directory, and stops cleanly on SIGTERM. In mode "wait"
+it runs until it is stopped or the test creates <home>/go."""
 
 import json
 import os
@@ -38,7 +39,7 @@ run = home / "results.noindex" / run_id
 run.mkdir(parents=True)
 (home / "state" / "running.json").write_text(json.dumps({"run_id": run_id, "pid": os.getpid()}))
 deadline = time.monotonic() + 20
-while mode == "wait" and not stopped and time.monotonic() < deadline:
+while mode == "wait" and not stopped and not (home / "go").exists() and time.monotonic() < deadline:
     time.sleep(0.02)
 result = "stopped" if stopped else "pass" if request["repeat"] == 1 else "fail"
 (run / "run.json").write_text(json.dumps({"run_id": run_id, "result": result}))
@@ -86,7 +87,7 @@ def view(home: Path) -> dict:
 
 def test_a_queued_request_runs_and_records_its_run(home: Path):
     d = dispatcher(home)
-    spool.write(home / "requests", spool.Queue("a" * 16, request()))
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     d.step()
     assert list((home / "requests").iterdir()) == []  # every spool file is deleted
     assert item(d, "a" * 16)["status"] == "running"
@@ -100,7 +101,7 @@ def test_a_queued_request_runs_and_records_its_run(home: Path):
 
 def test_nothing_starts_while_another_run_holds_the_run_lock(home: Path):
     d = dispatcher(home)
-    spool.write(home / "requests", spool.Queue("a" * 16, request()))
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     with flock(home / "state" / "run.lock", "run"):  # the poll, say
         d.step()
         d.step()
@@ -112,9 +113,9 @@ def test_the_queue_takes_ten_and_refuses_duplicates(home: Path):
     d = dispatcher(home)
     with flock(home / "state" / "run.lock", "run"):
         for i in range(11):
-            spool.write(home / "requests", spool.Queue(f"{i:016x}", request(repeat=i + 1)))
-        spool.write(home / "requests", spool.Queue("d" * 16, request(repeat=3)))  # the same as the 3rd
-        spool.write(home / "requests", spool.Queue(f"{0:016x}", request(level="quick")))  # an id used before
+            spool.write(home / "requests", spool.Queue(f"{i:016x}", request(repeat=i + 1), "normal"))
+        spool.write(home / "requests", spool.Queue("d" * 16, request(repeat=3), "normal"))  # the same as the 3rd
+        spool.write(home / "requests", spool.Queue(f"{0:016x}", request(level="quick"), "normal"))  # an id used before
         d.step()
     statuses = [(i["id"][-2:], i["status"]) for i in d.state["items"]]
     assert statuses[:10] == [(f"{i:02x}", "queued") for i in range(10)]
@@ -129,16 +130,128 @@ def test_the_queue_takes_ten_and_refuses_duplicates(home: Path):
 def test_a_duplicate_is_refused_while_there_is_room(home: Path):
     d = dispatcher(home)
     with flock(home / "state" / "run.lock", "run"):
-        spool.write(home / "requests", spool.Queue("a" * 16, request(repeat=2)))
-        spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2)))
+        spool.write(home / "requests", spool.Queue("a" * 16, request(repeat=2), "normal"))
+        spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2), "normal"))
         d.step()
     assert item(d, "b" * 16)["message"] == f"an identical request ({'a' * 16}) is already waiting in the queue"
+
+
+# --- priorities -----------------------------------------------------------------------------
+
+
+def started_order(d: Dispatcher, ids: list[str], timeout: float = 15) -> list[str]:
+    """Step until every item in `ids` has finished, recording the order they started in (one
+    child at a time, so at most one item leaves the queue in a step)."""
+    order: list[str] = []
+    deadline = time.monotonic() + timeout
+    while any(item(d, i)["status"] in ("queued", "running") for i in ids):
+        assert time.monotonic() < deadline, "timed out"
+        d.step()
+        order += [i for i in ids if item(d, i)["status"] != "queued" and i not in order]
+        time.sleep(0.02)
+    return order
+
+
+def test_normal_requests_start_before_low_ones_whatever_order_they_came_in(home: Path):
+    d = dispatcher(home)
+    ids = [f"{i:016x}" for i in range(5)]
+    with flock(home / "state" / "run.lock", "run"):
+        for n, (item_id, priority) in enumerate(zip(ids, ("low", "normal", "low", "low", "normal"))):
+            spool.write(home / "requests", spool.Queue(item_id, request(repeat=n + 1), priority))
+        d.step()
+    assert [item(d, i)["priority"] for i in ids] == ["low", "normal", "low", "low", "normal"]
+    assert started_order(d, ids) == [ids[1], ids[4], ids[0], ids[2], ids[3]]
+    assert [i["priority"] for i in view(home)["items"]] == ["low", "normal", "low", "low", "normal"]
+
+
+def test_a_running_low_priority_run_is_not_interrupted_and_a_normal_request_starts_next(home: Path):
+    d = dispatcher(home, mode="wait")
+    low, later_low, normal = "a" * 16, "b" * 16, "c" * 16
+    spool.write(home / "requests", spool.Queue(low, request(), "low"))
+    drive(d, lambda: (home / "state" / "running.json").exists())
+    spool.write(home / "requests", spool.Queue(later_low, request(repeat=2), "low"))
+    spool.write(home / "requests", spool.Queue(normal, request(repeat=3), "normal"))
+    for _ in range(10):
+        d.step()
+        time.sleep(0.02)
+    assert [item(d, i)["status"] for i in (low, later_low, normal)] == ["running", "queued", "queued"]
+    assert item(d, low)["message"] == ""
+    (home / "go").touch()  # the low-priority run ends by itself
+    drive(d, lambda: item(d, normal)["status"] != "queued")
+    assert (item(d, low)["status"], item(d, low)["result"]) == ("done", "pass")
+    assert item(d, later_low)["status"] == "queued"
+    drive(d, lambda: item(d, later_low)["status"] == "done")
+
+
+def test_each_priority_has_its_own_cap(home: Path, monkeypatch):
+    monkeypatch.setattr(spool, "MAX_QUEUED_LOW", 3)
+    d = dispatcher(home)
+    with flock(home / "state" / "run.lock", "run"):
+        for i in range(4):
+            spool.write(home / "requests", spool.Queue(f"{i:016x}", request(level="quick", repeat=i + 1), "low"))
+        for i in range(11):
+            spool.write(home / "requests", spool.Queue(f"{16 + i:016x}", request(repeat=i + 1), "normal"))
+        d.step()
+    statuses = [(i["priority"], i["status"]) for i in d.state["items"]]
+    assert statuses[:4] == [("low", "queued")] * 3 + [("low", "rejected")]
+    assert item(d, f"{3:016x}")["message"] == (
+        "the queue already holds 3 waiting low-priority requests, the most it takes")
+    # the three low-priority requests waiting don't count towards the cap of ten
+    assert statuses[4:] == [("normal", "queued")] * 10 + [("normal", "rejected")]
+    assert item(d, f"{26:016x}")["message"] == "the queue already holds 10 waiting requests, the most it takes"
+
+
+def test_a_duplicate_is_refused_whatever_either_priority(home: Path):
+    d = dispatcher(home)
+    with flock(home / "state" / "run.lock", "run"):
+        spool.write(home / "requests", spool.Queue("a" * 16, request(repeat=2), "low"))
+        spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2), "normal"))
+        spool.write(home / "requests", spool.Queue("c" * 16, request(repeat=3), "normal"))
+        spool.write(home / "requests", spool.Queue("e" * 16, request(repeat=3), "low"))
+        d.step()
+    assert item(d, "b" * 16)["message"] == (
+        f"an identical request ({'a' * 16}) is already waiting in the queue at low priority")
+    assert item(d, "e" * 16)["message"] == f"an identical request ({'c' * 16}) is already waiting in the queue"
+
+
+def test_low_priority_is_refused_from_any_account_but_the_spool_directorys_owner(home: Path, monkeypatch):
+    # The test can't chown its files, so the spool directory is made to look as if another
+    # account (the tester's admin account) owned it: the files are the site's, say.
+    monkeypatch.setattr(spool, "spool_owner_uid", lambda spool_dir: os.getuid() + 1)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "low"))
+    spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2), "normal"))
+    d = dispatcher(home)
+    with flock(home / "state" / "run.lock", "run"):
+        d.step()
+    assert [i["id"] for i in d.state["items"]] == ["b" * 16]
+    assert d.state["actions"][-1] | {"at": None} == {
+        "at": None, "action": "file", "subject": "a" * 16, "status": "rejected",
+        "message": "the request file was refused: only the tester's admin account (the spool directory's owner) "
+                   "may queue at low priority, and this file has another owner"}
+
+
+def test_a_queue_recorded_before_priorities_is_migrated_once(home: Path, capsys):
+    old = {"id": "a" * 16, "request": request().to_json(), "status": "queued", "message": "", "queued_at": "q",
+           "started_at": None, "finished_at": None, "run_id": None, "result": None}
+    done = old | {"id": "b" * 16, "status": "done", "finished_at": "f", "run_id": "20261128-051028-dba7a80",
+                  "result": "pass"}
+    (home / "state" / "queue.json").write_text(json.dumps({"actions": [], "items": [done, old]}))
+    d = dispatcher(home)
+    assert "migrating the queue: 2 items recorded before priorities existed are normal priority" in (
+        capsys.readouterr().err)
+    with flock(home / "state" / "run.lock", "run"):
+        d.step()
+    saved = json.loads((home / "state" / "queue.json").read_text())
+    assert [(i["id"], i["priority"]) for i in saved["items"]] == [("b" * 16, "normal"), ("a" * 16, "normal")]
+    assert [i["priority"] for i in view(home)["items"]] == ["normal", "normal"]
+    dispatcher(home)
+    assert "migrating" not in capsys.readouterr().err  # done once, and saved
 
 
 def test_cancel_removes_a_request_that_has_not_started(home: Path):
     d = dispatcher(home)
     with flock(home / "state" / "run.lock", "run"):
-        spool.write(home / "requests", spool.Queue("a" * 16, request()))
+        spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
         spool.write(home / "requests", spool.Cancel("a" * 16))
         spool.write(home / "requests", spool.Cancel("f" * 16))
         d.step()
@@ -149,7 +262,7 @@ def test_cancel_removes_a_request_that_has_not_started(home: Path):
 
 def test_cancelling_a_started_request_stops_its_run(home: Path):
     d = dispatcher(home, mode="wait")
-    spool.write(home / "requests", spool.Queue("a" * 16, request()))
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     drive(d, lambda: (home / "state" / "running.json").exists())
     spool.write(home / "requests", spool.Cancel("a" * 16))
     drive(d, lambda: item(d, "a" * 16)["status"] != "running")
@@ -194,7 +307,8 @@ def test_bad_files_are_deleted_and_recorded_and_never_run(home: Path):
     (spool_dir / "2-b.json").write_text(json.dumps({"action": "cancel", "id": "a" * 16, "x": "y" * 5000}))
     (spool_dir / "3-c.json").symlink_to(home / "standin.py")
     (spool_dir / "4-d.json").write_text(json.dumps(
-        {"action": "queue", "id": "e" * 16, "request": request().to_json() | {"tests": ["$(reboot)"]}}))
+        {"action": "queue", "id": "e" * 16, "request": request().to_json() | {"tests": ["$(reboot)"]},
+         "priority": "normal"}))
     d = dispatcher(home)
     d.step()
     assert list(spool_dir.iterdir()) == [] and d.child is None and d.state["items"] == []
@@ -206,7 +320,7 @@ def test_bad_files_are_deleted_and_recorded_and_never_run(home: Path):
 
 def test_a_request_that_starts_no_run_fails_with_the_reason(home: Path):
     d = dispatcher(home, mode="fail-early")
-    spool.write(home / "requests", spool.Queue("a" * 16, request()))
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     d.step()
     drive(d, lambda: item(d, "a" * 16)["status"] not in ("queued", "running"))
     i = item(d, "a" * 16)
@@ -222,7 +336,7 @@ def test_an_item_left_running_by_an_earlier_dispatcher_is_closed(home: Path):
     (home / "results.noindex" / "20261128-051028-dba7a80").mkdir()
     (home / "results.noindex" / "20261128-051028-dba7a80" / "run.json").write_text(json.dumps({"result": "fail"}))
     (home / "state" / "queue.json").write_text(json.dumps({"actions": [], "items": [{
-        "id": "a" * 16, "request": request().to_json(), "status": "running", "message": "",
+        "id": "a" * 16, "request": request().to_json(), "priority": "normal", "status": "running", "message": "",
         "queued_at": "q", "started_at": "s", "finished_at": None, "run_id": None, "result": None}]}))
     d = dispatcher(home)
     d.recover()
@@ -246,7 +360,7 @@ def test_history_is_trimmed(home: Path):
     d = dispatcher(home)
     with flock(home / "state" / "run.lock", "run"):
         for i in range(30):
-            spool.write(home / "requests", spool.Queue(f"{i:016x}", request(repeat=i + 1)))
+            spool.write(home / "requests", spool.Queue(f"{i:016x}", request(repeat=i + 1), "normal"))
             spool.write(home / "requests", spool.Cancel(f"{i:016x}"))
         d.step()
     assert len(d.state["items"]) == 20 and len(view(home)["actions"]) == 20
@@ -261,22 +375,22 @@ def restore_sigterm():
 
 
 def test_the_dispatcher_exits_when_there_is_nothing_left(home: Path, restore_sigterm):
-    spool.write(home / "requests", spool.Queue("a" * 16, request()))
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     assert dispatcher(home).run() == 0
     assert view(home)["items"][0]["status"] == "done"
     assert dispatcher(home).run() == 0  # and at once when there is nothing to do
 
 
 def test_a_second_dispatcher_leaves_the_spool_to_the_first(home: Path, restore_sigterm):
-    spool.write(home / "requests", spool.Queue("a" * 16, request()))
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     with flock(home / "state" / "dispatch.lock", "dispatch"):
         assert dispatcher(home).run() == 0
     assert len(list((home / "requests").iterdir())) == 1
 
 
 def test_sigterm_stops_the_dispatcher_and_its_run(home: Path, restore_sigterm):
-    spool.write(home / "requests", spool.Queue("a" * 16, request()))
-    spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2)))
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2), "normal"))
     d = dispatcher(home, mode="wait")
 
     def term_once_running():

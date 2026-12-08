@@ -132,9 +132,10 @@ def cmd_queue_add(args: argparse.Namespace) -> int:
 
     request = request_from_args(args.parser, args, "web")  # everything in the queue has origin web
     item_id = spool.new_id()
-    spool.write(PATHS.requests, spool.Queue(item_id, request))
+    spool.write(PATHS.requests, spool.Queue(item_id, request, args.priority))
     print(item_id)
-    log(f"sent {item_id} ({request.describe()}) to the dispatcher; `qa queue list` shows whether it was queued")
+    log(f"sent {item_id} ({request.describe()}, {args.priority} priority) to the dispatcher; "
+        "`qa queue list` shows whether it was queued")
     return 0
 
 
@@ -152,7 +153,7 @@ def cmd_queue_list(args: argparse.Namespace) -> int:
         what = RunRequest.from_json(item["request"]).describe()
         run = f" run {item['run_id']} {item['result']}" if item["run_id"] else ""
         note = f": {item['message']}" if item["message"] else ""
-        print(f"{item['id']}  {item['status']:<9}  {what}{run}{note}")
+        print(f"{item['id']}  {item['status']:<9}  {item['priority']:<6}  {what}{run}{note}")
     for a in view["actions"]:
         print(f"{a['at']}  {a['action']} {a['subject']}: {a['status']}, {a['message']}")
     return 0
@@ -243,6 +244,8 @@ def cmd_web(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from .spool import PRIORITIES
+
     ap = argparse.ArgumentParser(prog="qa", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
@@ -259,6 +262,9 @@ def build_parser() -> argparse.ArgumentParser:
         dest="queuecmd", required=True)
     p = queue.add_parser("add", help="queue a run (the same options as qa run)")
     add_request_options(p)
+    p.add_argument("--priority", choices=PRIORITIES, default="normal",
+                   help="normal (the default) or low: a low-priority run starts only when no normal request "
+                        "waits; only the tester's admin account may queue at low priority")
     p.set_defaults(fn=cmd_queue_add, parser=p)
     p = queue.add_parser("list", help="what is queued and running, and what the dispatcher did lately")
     p.set_defaults(fn=cmd_queue_list)

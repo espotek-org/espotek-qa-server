@@ -11,7 +11,12 @@ process never starts or signals anything itself.
 
 A queue item is queued, running, done (with its run's result), failed (its `qa run`
 ended without starting a run), cancelled or rejected, with a message saying why. Cancel
-and stop requests are recorded as actions, done or rejected."""
+and stop requests are recorded as actions, done or rejected.
+
+Every item has a priority, "normal" or "low" (spool.py). The next item to start is the
+oldest normal one waiting, or when none is, the oldest low one. Nothing is preempted: a
+normal request that arrives while a low-priority run is going waits for it to end, and
+then starts before every low one."""
 
 from __future__ import annotations
 
@@ -53,11 +58,24 @@ class Dispatcher:
         # absent until the first dispatcher runs
         self.state: dict[str, Any] = (json.loads(paths.queue_state.read_text()) if paths.queue_state.exists()
                                       else {"items": [], "actions": []})
+        self.migrate_priorities()
         self.child: subprocess.Popen | None = None
         self.child_item: dict | None = None
         self.cancel_requested = False
         self.terminating = False
         self._published: str | None = None
+
+    def migrate_priorities(self) -> None:
+        """One-time migration of a queue recorded before items had a priority: each of its
+        items was queued from the site or `qa queue add`, so it is normal. The first save()
+        writes it back (in run(), the first step, with the dispatch lock held), and
+        bootstrap.sh starts a dispatcher at every deploy so that this happens before the
+        site reads the queue. Delete this once the tester's queue has been migrated."""
+        old = [i for i in self.state["items"] if "priority" not in i]
+        if old:
+            log(f"migrating the queue: {len(old)} items recorded before priorities existed are normal priority")
+            for i in old:
+                i["priority"] = "normal"
 
     # --- the loop ------------------------------------------------------------------------
 
@@ -138,14 +156,16 @@ class Dispatcher:
         if any(i["id"] == cmd.id for i in self.state["items"]):
             self.action("queue", cmd.id, "rejected", "a request with this id was sent before")
             return
-        waiting = [(i["id"], RunRequest.from_json(i["request"])) for i in self.items("queued")]
-        refusal = spool.queue_refusal_or_none(cmd.request, waiting)
+        waiting = [(i["id"], RunRequest.from_json(i["request"]), i["priority"]) for i in self.items("queued")]
+        refusal = spool.queue_refusal_or_none(cmd.request, cmd.priority, waiting)
         now = now_iso()
         self.state["items"].append({
-            "id": cmd.id, "request": cmd.request.to_json(), "status": "queued" if refusal is None else "rejected",
+            "id": cmd.id, "request": cmd.request.to_json(), "priority": cmd.priority,
+            "status": "queued" if refusal is None else "rejected",
             "message": "" if refusal is None else refusal, "queued_at": now, "started_at": None,
             "finished_at": None if refusal is None else now, "run_id": None, "result": None})
-        log(f"queue {cmd.id}: {cmd.request.describe()}: {'queued' if refusal is None else 'rejected, ' + refusal}")
+        log(f"queue {cmd.id} ({cmd.priority} priority): {cmd.request.describe()}: "
+            f"{'queued' if refusal is None else 'rejected, ' + refusal}")
 
     def cancel(self, item_id: str) -> None:
         item = next((i for i in self.state["items"] if i["id"] == item_id), None)
@@ -181,13 +201,21 @@ class Dispatcher:
 
     # --- the child run -------------------------------------------------------------------
 
+    def next_item_or_none(self) -> dict | None:
+        """The item to start next: the oldest normal one waiting, else the oldest low one;
+        None when nothing waits."""
+        waiting = self.items("queued")
+        normal = [i for i in waiting if i["priority"] == "normal"]
+        if normal:
+            return normal[0]
+        return waiting[0] if waiting else None
+
     def start_next(self) -> None:
         if self.child is not None:
             return
-        waiting = self.items("queued")
-        if not waiting or locks.is_held(self.paths.run_lock):
+        item = self.next_item_or_none()
+        if item is None or locks.is_held(self.paths.run_lock):
             return
-        item = waiting[0]
         request = RunRequest.from_json(item["request"])
         self.paths.queue_logs.mkdir(parents=True, exist_ok=True)
         # The child's stdout (its run directory, printed at the end) and stderr go to files, so
@@ -198,7 +226,8 @@ class Dispatcher:
         self.child_item = item
         self.cancel_requested = False
         item.update(status="running", started_at=now_iso())
-        log(f"queue {item['id']}: started qa run (pid {self.child.pid}): {request.describe()}")
+        log(f"queue {item['id']}: started qa run (pid {self.child.pid}, {item['priority']} priority): "
+            f"{request.describe()}")
 
     def reap(self) -> None:
         if self.child is None or self.child.poll() is None:

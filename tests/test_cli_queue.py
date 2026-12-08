@@ -27,7 +27,17 @@ def test_queue_add_sends_a_request_with_origin_web(home: Path, capsys):
     assert qa("queue", "add", "--qa-release", "qa/x", "--tests", "hw.gain", "--repeat", "3") == 0
     item_id = capsys.readouterr().out.strip()
     assert spool.pending(home / "requests") == [spool.Queue(item_id, RunRequest(
-        Source("qa-release", "qa/x"), tests=("hw.gain",), repeat=3, origin="web"))]
+        Source("qa-release", "qa/x"), tests=("hw.gain",), repeat=3, origin="web"), "normal")]
+
+
+def test_queue_add_at_low_priority(home: Path, capsys):
+    assert qa("queue", "add", "--level", "quick", "--priority", "low") == 0
+    item_id = capsys.readouterr().out.strip()
+    assert spool.pending(home / "requests") == [spool.Queue(item_id, RunRequest(
+        Source("release", None), level="quick", origin="web"), "low")]
+    with pytest.raises(SystemExit) as e:
+        qa("queue", "add", "--priority", "high")
+    assert e.value.code == 2
 
 
 def test_queue_add_refuses_a_bad_request(home: Path):
@@ -58,15 +68,18 @@ def test_queue_list(home: Path, capsys):
     spool.write(home / "requests", spool.Cancel("b" * 16))
     request = RunRequest(Source("release", None), level="quick", origin="web").to_json()
     (home / "results.noindex" / "queue.json").write_text(json.dumps({"updated_at": "u", "max_queued": 10, "items": [
-        {"id": "a" * 16, "request": request, "status": "done", "message": "", "queued_at": "q", "started_at": "s",
-         "finished_at": "f", "run_id": "20261128-051028-dba7a80", "result": "pass"}], "actions": [
+        {"id": "a" * 16, "request": request, "priority": "normal", "status": "done", "message": "", "queued_at": "q",
+         "started_at": "s", "finished_at": "f", "run_id": "20261128-051028-dba7a80", "result": "pass"},
+        {"id": "c" * 16, "request": request | {"repeat": 2}, "priority": "low", "status": "queued", "message": "",
+         "queued_at": "q", "started_at": None, "finished_at": None, "run_id": None, "result": None}], "actions": [
         {"at": "t", "action": "stop", "subject": "20261128-051028-dba7a80", "status": "rejected",
          "message": "run 20261128-051028-dba7a80 isn't running: no run is in progress"}]}))
     assert qa("queue", "list") == 0
     out = capsys.readouterr().out.splitlines()
     assert out == [
         '(not read yet) {"action": "cancel", "id": "bbbbbbbbbbbbbbbb"}',
-        f"{'a' * 16}  done       quick level, every test run 20261128-051028-dba7a80 pass",
+        f"{'a' * 16}  done       normal  quick level, every test run 20261128-051028-dba7a80 pass",
+        f"{'c' * 16}  queued     low     quick level, every test, 2 times",
         "t  stop 20261128-051028-dba7a80: rejected, run 20261128-051028-dba7a80 isn't running: no run is in progress"]
 
 

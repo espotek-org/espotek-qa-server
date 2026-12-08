@@ -2,14 +2,20 @@
 (account qaweb) and by `qa queue` and `qa stop`, and read and deleted by `qa dispatch`
 (the admin account), which is the only thing that acts on them. A file holds one of
 
-    {"action": "queue", "id": <id>, "request": <RunRequest JSON>}
+    {"action": "queue", "id": <id>, "request": <RunRequest JSON>, "priority": "normal" | "low"}
     {"action": "cancel", "id": <id>}
     {"action": "stop", "run_id": <run id>}
 
 Anyone who can reach the site can cause these to be written, so a file is never trusted:
 read() opens it without following links, refuses anything that isn't a small regular
 file with one link, parses it strictly, and checks the request with RunRequest. Writers
-put the file in place atomically: a temporary dot-file, then a rename."""
+put the file in place atomically: a temporary dot-file, then a rename.
+
+A queued request is "normal" (the site, and `qa queue add` by default) or "low" (the
+owner's background exploration, which starts only when no normal request waits). Only the
+tester's admin account may queue at low priority: bootstrap.sh creates the spool directory
+as that account and gives the site's account (qaweb) an ACL to add files to it, so a file
+is taken at low priority only when its owner is the spool directory's owner."""
 
 from __future__ import annotations
 
@@ -28,8 +34,11 @@ from typing import Any
 from .request import RunRequest
 
 MAX_BYTES = 4096
-# At most this many requests wait in the queue; the site is public and has no login.
+PRIORITIES = ("normal", "low")
+# At most this many normal requests wait in the queue; the site is public and has no login.
 MAX_QUEUED = 10
+# Low-priority requests come only from the tester's admin account, and have a cap of their own.
+MAX_QUEUED_LOW = 300
 ID = re.compile(r"[0-9a-f]{16}")
 RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{7}")
 
@@ -47,6 +56,11 @@ class Rejected(ValueError):
 class Queue:
     id: str
     request: RunRequest
+    priority: str
+
+    def __post_init__(self) -> None:
+        if self.priority not in PRIORITIES:
+            raise ValueError(f"priority {self.priority!r} is not one of {', '.join(PRIORITIES)}")
 
 
 @dataclass(frozen=True)
@@ -68,7 +82,7 @@ def new_id() -> str:
 
 def to_json(cmd: Command) -> dict:
     if isinstance(cmd, Queue):
-        return {"action": "queue", "id": cmd.id, "request": cmd.request.to_json()}
+        return {"action": "queue", "id": cmd.id, "request": cmd.request.to_json(), "priority": cmd.priority}
     if isinstance(cmd, Cancel):
         return {"action": "cancel", "id": cmd.id}
     if isinstance(cmd, Stop):
@@ -76,14 +90,17 @@ def to_json(cmd: Command) -> dict:
     raise TypeError(f"not a spool command: {cmd!r}")
 
 
-def parse(data: Any) -> Command:
+def parse(data: Any, *, from_spool_owner: bool) -> Command:
     """A command from a spool file's JSON. Raises Rejected. A queued request's origin is
-    always "web": whoever wrote the file, it came through the queue."""
+    always "web": whoever wrote the file, it came through the queue. `from_spool_owner`
+    says whether the file's owner is the spool directory's owner (the tester's admin
+    account), the only writer whose requests may be low priority."""
     if not isinstance(data, dict):
         raise Rejected("a request file must hold a JSON object")
     claimed = data.get("id")  # only to label a rejection; validated below like everything else
     claimed = claimed if isinstance(claimed, str) and ID.fullmatch(claimed) else None
-    keys = {"queue": {"action", "id", "request"}, "cancel": {"action", "id"}, "stop": {"action", "run_id"}}
+    keys = {"queue": {"action", "id", "request", "priority"}, "cancel": {"action", "id"},
+            "stop": {"action", "run_id"}}
     action = data.get("action")
     if not isinstance(action, str) or action not in keys:
         raise Rejected(f"action must be one of {', '.join(keys)}", claimed)
@@ -97,15 +114,29 @@ def parse(data: Any) -> Command:
         raise Rejected("id is not a request id (16 lower-case hex digits)")
     if action == "cancel":
         return Cancel(claimed)
+    priority = data["priority"]
+    if not (isinstance(priority, str) and priority in PRIORITIES):
+        raise Rejected(f"priority must be one of {', '.join(PRIORITIES)}", claimed)
+    if priority != "normal" and not from_spool_owner:
+        raise Rejected(f"only the tester's admin account (the spool directory's owner) may queue at {priority} "
+                       "priority, and this file has another owner", claimed)
     try:
         request = RunRequest.from_json(data["request"])
     except ValueError as e:
         raise Rejected(str(e), claimed) from e
-    return Queue(claimed, dataclasses.replace(request, origin="web"))
+    return Queue(claimed, dataclasses.replace(request, origin="web"), priority)
+
+
+def spool_owner_uid(spool: Path) -> int:
+    """The uid of the spool directory's owner, the tester's admin account (bootstrap.sh
+    creates the directory as that account). Tests replace this, since they can't chown."""
+    return spool.stat().st_uid
 
 
 def read(path: Path) -> Command:
-    """Read and check one spool file (it isn't deleted). Raises Rejected."""
+    """Read and check one spool file (it isn't deleted). Raises Rejected. Whether the file
+    may ask for low priority is decided from the owner of the opened file, the same way in
+    the dispatcher (admin account) and the site (qaweb)."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except OSError as e:
@@ -129,7 +160,7 @@ def read(path: Path) -> Command:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise Rejected(f"not JSON: {e}") from e
-    return parse(data)
+    return parse(data, from_spool_owner=st.st_uid == spool_owner_uid(path.parent))
 
 
 def write(spool: Path, cmd: Command) -> Path:
@@ -177,13 +208,20 @@ def same_request(a: RunRequest, b: RunRequest) -> bool:
     return dataclasses.replace(a, origin="web") == dataclasses.replace(b, origin="web")
 
 
-def queue_refusal_or_none(request: RunRequest, waiting: list[tuple[str, RunRequest]]) -> str | None:
-    """Why the queue can't take this request, given the (id, request) pairs already waiting
-    for their turn; None when it can. The dispatcher decides, and the site asks the same
-    question first so that a refusal shows at once."""
-    if len(waiting) >= MAX_QUEUED:
+def queue_refusal_or_none(request: RunRequest, priority: str,
+                          waiting: list[tuple[str, RunRequest, str]]) -> str | None:
+    """Why the queue can't take this request at this priority, given the (id, request,
+    priority) of every request already waiting for its turn; None when it can. Each priority
+    has its own cap, and a request identical to any waiting one is refused whatever either's
+    priority. The dispatcher decides, and the site asks the same question first so that a
+    refusal shows at once."""
+    same_priority = sum(1 for _, _, p in waiting if p == priority)
+    if priority == "normal" and same_priority >= MAX_QUEUED:
         return f"the queue already holds {MAX_QUEUED} waiting requests, the most it takes"
-    for other_id, other in waiting:
+    if priority == "low" and same_priority >= MAX_QUEUED_LOW:
+        return f"the queue already holds {MAX_QUEUED_LOW} waiting low-priority requests, the most it takes"
+    for other_id, other, other_priority in waiting:
         if same_request(request, other):
-            return f"an identical request ({other_id}) is already waiting in the queue"
+            where = "" if other_priority == "normal" else f" at {other_priority} priority"
+            return f"an identical request ({other_id}) is already waiting in the queue{where}"
     return None

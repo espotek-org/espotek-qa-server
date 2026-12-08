@@ -22,29 +22,40 @@
 </div>
 
 {% set queue = status.queue %}
-{% set active = queue['items'] | selectattr('status', 'in', ['queued', 'running']) | list %}
+{% set running_items = queue['items'] | selectattr('status', 'equalto', 'running') | list %}
+{% set queued = queue['items'] | selectattr('status', 'equalto', 'queued') | list %}
+{% set queued_normal = queued | selectattr('priority', 'equalto', 'normal') | list %}
+{% set queued_low = queued | selectattr('priority', 'equalto', 'low') | list %}
 {% set finished = queue['items'] | rejectattr('status', 'in', ['queued', 'running']) | list %}
-<h2 id="queue">Queue</h2>
-<div class="panel">
-  {% for c in status.pending %}
-  <div class="box"><span class="pill pending">sent</span> {% if c.action == 'queue' %}<span class="mono">{{ c.id }}</span>: {{ c.request | describe }}{% elif c.action == 'cancel' %}cancel <span class="mono">{{ c.id }}</span>{% elif c.action == 'stop' %}stop run <span class="mono">{{ c.run_id }}</span>{% else %}a request file the tester will refuse: {{ c.reason }}{% endif %}
-    <div class="hint">The tester hasn't read this yet.</div></div>
-  {% endfor %}
-  {% for i in active %}
+{% macro low_pill(priority) %}{% if priority == 'low' %} <span class="pill low">low priority</span>{% endif %}{% endmacro %}
+{% macro queue_item(i) %}
   <div class="box">
-    <span class="pill {{ i.status }}">{{ i.status }}</span> <span class="mono">{{ i.id }}</span>: {{ i.request | describe }}
+    <span class="pill {{ i.status }}">{{ i.status }}</span>{{ low_pill(i.priority) }} <span class="mono">{{ i.id }}</span>: {{ i.request | describe }}
     <div class="hint">{{ i.request | source_label }}, {{ i.request.targets | join(', ') if i.request.targets else 'every target the tester enables' }}. Queued {{ i.queued_at.replace('T', ' ') }}{% if i.started_at %}, started {{ i.started_at.replace('T', ' ') }}{% endif %}.</div>
     <form class="inline" method="post" action="/queue/{{ i.id }}/cancel"><button type="submit">{{ 'Cancel' if i.status == 'queued' else 'Cancel and stop its run' }}</button></form>
   </div>
+{% endmacro %}
+<h2 id="queue">Queue</h2>
+<p class="hint">In the order they will start: what is running, then the waiting requests, then the owner's low-priority background runs, which start only when nothing else is waiting.</p>
+<div class="panel">
+  {% for c in status.pending %}
+  <div class="box"><span class="pill pending">sent</span> {% if c.action == 'queue' %}{{ low_pill(c.priority) }} <span class="mono">{{ c.id }}</span>: {{ c.request | describe }}{% elif c.action == 'cancel' %}cancel <span class="mono">{{ c.id }}</span>{% elif c.action == 'stop' %}stop run <span class="mono">{{ c.run_id }}</span>{% else %}a request file the tester will refuse: {{ c.reason }}{% endif %}
+    <div class="hint">The tester hasn't read this yet.</div></div>
   {% endfor %}
-  {% if not active and not status.pending %}<div class="box muted">Nothing is waiting.</div>{% endif %}
+  {% for i in running_items + queued_normal %}{{ queue_item(i) }}{% endfor %}
+  {% if queued_low %}
+  <details class="box"><summary>{{ queued_low | length }} low-priority background {{ 'run' if queued_low | length == 1 else 'runs' }} waiting</summary>
+    <div class="panel" style="margin-top: 8px;">{% for i in queued_low %}{{ queue_item(i) }}{% endfor %}</div>
+  </details>
+  {% endif %}
+  {% if not running_items and not queued and not status.pending %}<div class="box muted">Nothing is waiting.</div>{% endif %}
 </div>
 {% if finished or queue.actions %}
 <details style="margin-top: 10px;"><summary>What the queue did lately</summary>
 <div class="panel scroll" style="margin-top: 8px;"><table>
   <tr><th>Request</th><th>Outcome</th><th>Notes</th></tr>
   {% for i in finished | reverse %}
-  <tr><td><span class="mono">{{ i.id }}</span><div class="hint">{{ i.request | describe }}</div></td>
+  <tr><td><span class="mono">{{ i.id }}</span>{{ low_pill(i.priority) }}<div class="hint">{{ i.request | describe }}</div></td>
       <td><span class="pill {{ i.result if i.status == 'done' else i.status }}">{{ i.result if i.status == 'done' else i.status }}</span>
         {% if i.run_id %}<div><a class="mono" href="/runs/{{ i.run_id }}">{{ i.run_id }}</a></div>{% endif %}</td>
       <td class="msg">{{ i.message }}</td></tr>
@@ -61,7 +72,7 @@
 <details id="queue-form" style="margin-top: 16px;" {% if error %}open{% endif %}>
 <summary><b>Queue a run</b></summary>
 <form class="panel box" method="post" action="/queue" style="margin-top: 8px;">
-  <p class="hint" style="margin-top: 0;">Anyone can queue, cancel and stop runs here. At most {{ queue.max_queued }} requests can wait at once, and a request identical to one already waiting is refused. Runs take turns with the release poll, one at a time.</p>
+  <p class="hint" style="margin-top: 0;">Anyone can queue, cancel and stop runs here. At most {{ queue.max_queued }} requests can wait at once, not counting the owner's low-priority background runs, and a request identical to one already waiting (low-priority runs included) is refused. Runs take turns with the release poll, one at a time.</p>
   <label>Build</label>
   <label class="check"><input type="radio" name="source" value="release" {% if form.source == 'release' %}checked{% endif %}> the published release</label>
   <label class="check"><input type="radio" name="source" value="qa-release" {% if form.source == 'qa-release' %}checked{% endif %}> a QA release branch</label>
