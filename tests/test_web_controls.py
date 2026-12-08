@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from markupsafe import escape
-from results_tree import LOW_QUEUED, QUEUED, RUNNING, STOPPED, build
+from results_tree import LOW_QUEUED, QUEUED, RUNNING, STOPPED, TIMED_OUT, build
 
 from espotek_qa import spool
 from espotek_qa.request import RunRequest, Source
@@ -55,7 +55,17 @@ def test_the_queue_shows_low_priority_runs_after_the_rest_and_marked(client):
     low = page[page.index("<summary>1 low-priority background run waiting</summary>"):]
     assert ('<span class="pill queued">queued</span> <span class="pill low">low priority</span> '
             f'<span class="mono">{LOW_QUEUED}</span>: quick level, tests hw.stream.*, 20 times') in low
-    assert page.count('<span class="pill low">low priority</span>') == 1
+    assert page.count('<span class="pill low">low priority</span>') == 2  # the waiting one, and TIMED_OUT
+
+
+def test_the_queue_says_what_the_low_priority_limit_did(client):
+    page = client.get("/").get_data(as_text=True)
+    assert "which start only when nothing else is waiting and are stopped after 50 minutes" in page
+    history = page[page.index("What the queue did lately"):]
+    row = history[history.index(f'<span class="mono">{TIMED_OUT}</span>'):]
+    row = row[:row.index("</tr>")]
+    assert '<span class="pill low">low priority</span>' in row and '<span class="pill stopped">stopped</span>' in row
+    assert "exceeded the 50 min limit for low-priority runs and was asked to stop" in row
 
 
 def test_queueing_a_run_writes_one_request_and_redirects(client, spool_dir: Path):
@@ -215,7 +225,8 @@ def test_api_status_has_the_queue(client):
     body = client.get("/api/status").get_json()
     assert [r["run_id"] for r in body["running"]] == [RUNNING]
     assert [(i["status"], i["priority"]) for i in body["queue"]["items"]] == [
-        ("done", "normal"), ("rejected", "normal"), ("running", "normal"), ("queued", "low"), ("queued", "normal")]
+        ("done", "low"), ("done", "normal"), ("rejected", "normal"), ("running", "normal"), ("queued", "low"),
+        ("queued", "normal")]
     assert body["pending"] == [{"action": "cancel", "id": "0" * 15 + "8"}]
 
 
@@ -224,6 +235,14 @@ def test_controls_are_documented_for_agents(client):
     for route in ("POST /api/queue", "POST /api/queue/<id>/cancel", "POST /api/runs/<run_id>/stop"):
         assert route in text
     assert "read-only" not in text
+
+
+def test_agents_are_told_what_low_priority_means(client):
+    text = " ".join(client.get("/agents").get_data(as_text=True).split())
+    assert "Low-priority items are the owner's background exploration" in text
+    assert "One starts only when no normal item is waiting and the poll isn't waiting to test a new release" in text
+    assert ("each low-priority run has a hard time limit: 50 minutes after it started it is asked to stop" in text)
+    assert "if it is still running 10 minutes after that, it is killed" in text
 
 
 def test_a_bad_file_waiting_in_the_spool_does_not_break_the_page(client, spool_dir: Path):

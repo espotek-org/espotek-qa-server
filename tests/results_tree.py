@@ -7,7 +7,8 @@ target halfway through a schema 3 report repeated three times, and a target stil
 STOPPED was stopped on request during its first target, so its second never started. The
 reports of both are written by the runner's own code. The queue holds a waiting request and
 an older one waiting at low priority, the one RUNNING is running, finished and rejected
-ones and the dispatcher's actions, and the spool a cancel the dispatcher hasn't read yet."""
+ones (a low-priority one stopped at its time limit among them) and the dispatcher's
+actions, and the spool a cancel the dispatcher hasn't read yet."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ RUNNING = "20261128-090000-ddddddd"
 STOPPED = "20261128-070000-ddddddd"
 QUEUED = "0" * 15 + "1"
 LOW_QUEUED = "0" * 15 + "a"  # waiting at low priority, queued before QUEUED but starting after it
+TIMED_OUT = "0" * 15 + "4"  # a low-priority run the dispatcher stopped at its time limit
 COUNTS = {"pass": 1, "fail": 1, "skip": 0, "error": 0}
 RELEASE = {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-11-27T00:00:00Z",
            "assets": {"Labrador-for-Windows.exe": {"size": 4e7, "sha256": "a" * 64, "updated_at": "2026-11-27T00:00"}}}
@@ -174,6 +176,9 @@ def queue(results: Path) -> None:
                                "tests": ["*_831hz"], "repeat": 1}
     write(results / "queue.json", {"updated_at": "2026-11-28T09:00:00+00:00", "max_queued": spool.MAX_QUEUED,
                                    "items": [
+        queue_item(TIMED_OUT, "done", quick | {"tests": ["hw.stream.soak"], "repeat": 200}, "low", run_id=STOPPED,
+                   result="stopped", finished_at="2026-11-28T06:55:00+00:00",
+                   message="exceeded the 50 min limit for low-priority runs and was asked to stop"),
         queue_item("0" * 15 + "5", "done", RUNNING_REQUEST | {"repeat": 1}, run_id=STOPPED, result="stopped",
                    finished_at="2026-11-28T07:30:00+00:00"),
         queue_item("0" * 15 + "6", "rejected", quick, message="an identical request (0000000000000001) is already "

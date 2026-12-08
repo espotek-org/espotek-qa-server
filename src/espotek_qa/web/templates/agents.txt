@@ -85,7 +85,11 @@ this site is normal. Low-priority items are the owner's background exploration,
 queued from the tester itself, and the 10-request cap doesn't count them. One starts
 only when no normal item is waiting and the poll isn't waiting to test a new release,
 so your request goes ahead of every waiting low one. A low-priority run that has
-already started is never interrupted: your request starts as soon as it ends.
+already started is not interrupted for your request, which starts as soon as it ends,
+and each low-priority run has a hard time limit: {{ low_limit_min }} minutes after it
+started it is asked to stop (it ends cleanly with result "stopped", and its queue
+item's message says it exceeded the limit), and if it is still running
+{{ low_kill_after_min }} minutes after that, it is killed.
 
 How to review a run:
 1. Start from /api/runs/latest. A target whose result isn't "pass" has

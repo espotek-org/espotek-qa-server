@@ -248,7 +248,7 @@ def cmd_web(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from .spool import PRIORITIES
+    from .spool import LOW_PRIORITY_KILL_AFTER_S, LOW_PRIORITY_LIMIT_S, PRIORITIES
 
     ap = argparse.ArgumentParser(prog="qa", description=__doc__)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -268,7 +268,9 @@ def build_parser() -> argparse.ArgumentParser:
     add_request_options(p)
     p.add_argument("--priority", choices=PRIORITIES, default="normal",
                    help="normal (the default) or low: a low-priority run starts only when no normal request waits "
-                        "and no poll waits to test a new release; only the tester's admin account may queue at "
+                        "and no poll waits to test a new release, is asked to stop "
+                        f"{LOW_PRIORITY_LIMIT_S // 60} min after it started and is killed if it is still running "
+                        f"{LOW_PRIORITY_KILL_AFTER_S // 60} min later; only the tester's admin account may queue at "
                         "low priority")
     p.set_defaults(fn=cmd_queue_add, parser=p)
     p = queue.add_parser("list", help="what is queued and running, and what the dispatcher did lately")

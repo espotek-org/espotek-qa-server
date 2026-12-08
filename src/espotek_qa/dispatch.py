@@ -18,7 +18,14 @@ oldest normal one waiting, or when none is, the oldest low one. Nothing is preem
 normal request that arrives while a low-priority run is going waits for it to end, and
 then starts before every low one. A new release goes before both: while `qa poll` holds
 the poll lock (it has found a new release and waits to test it, or is testing it), nothing
-starts from the queue."""
+starts from the queue.
+
+A low-priority run has a hard wall-clock limit, spool.LOW_PRIORITY_LIMIT_S from the start of
+its `qa run`. Past it the dispatcher sends that `qa run` SIGTERM once, the clean stop path:
+the run tears its session down and records the run as stopped. If it is still running
+spool.LOW_PRIORITY_KILL_AFTER_S later, the dispatcher kills its whole process group (it was
+started in a session of its own), and the next run cleans up after it the way it does
+after any `qa run` that died. A normal run has no limit beyond the runner's own."""
 
 from __future__ import annotations
 
@@ -51,18 +58,32 @@ def qa_run_argv(request: RunRequest) -> list[str]:
     return [str(Path(sys.executable).parent / "qa"), "run", "--request-json", json.dumps(request.to_json())]
 
 
+def duration(s: float) -> str:
+    """50 min, 10 min, or for the tests' short limits 0.3 s."""
+    return f"{s / 60:g} min" if s >= 60 else f"{s:g} s"
+
+
 class Dispatcher:
     def __init__(self, paths: Paths, *, child_argv: Callable[[RunRequest], list[str]] = qa_run_argv,
-                 poll_s: float = POLL_S):
+                 poll_s: float = POLL_S, low_limit_s: float = spool.LOW_PRIORITY_LIMIT_S,
+                 low_kill_after_s: float = spool.LOW_PRIORITY_KILL_AFTER_S):
         self.paths = paths
         self.child_argv = child_argv
         self.poll_s = poll_s
+        self.low_limit_s = low_limit_s
+        self.low_kill_after_s = low_kill_after_s
         # absent until the first dispatcher runs
         self.state: dict[str, Any] = (json.loads(paths.queue_state.read_text()) if paths.queue_state.exists()
                                       else {"items": [], "actions": []})
         self.migrate_priorities()
         self.child: subprocess.Popen | None = None
         self.child_item: dict | None = None
+        self.child_started = 0.0  # time.monotonic() when the child started
+        # What the low-priority limit has done to the child: when it sent SIGTERM (None until
+        # then), whether it killed the child's process group, and the message saying so.
+        self.limit_stop_sent: float | None = None
+        self.limit_killed = False
+        self.limit_message = ""
         self.cancel_requested = False
         self.terminating = False
         self.deferring_to_poll = False  # only so that the wait for a poll is logged once
@@ -109,6 +130,7 @@ class Dispatcher:
     def step(self) -> None:
         self.ingest()
         self.reap()
+        self.enforce_low_priority_limit()
         if not self.terminating:
             self.start_next()
         self.save()
@@ -235,10 +257,37 @@ class Dispatcher:
             self.child = subprocess.Popen(self.child_argv(request), stdin=subprocess.DEVNULL, stdout=out,
                                           stderr=err, start_new_session=True)
         self.child_item = item
+        self.child_started = time.monotonic()
+        self.limit_stop_sent, self.limit_killed, self.limit_message = None, False, ""
         self.cancel_requested = False
         item.update(status="running", started_at=now_iso())
         log(f"queue {item['id']}: started qa run (pid {self.child.pid}, {item['priority']} priority): "
             f"{request.describe()}")
+
+    def enforce_low_priority_limit(self) -> None:
+        """Ask a low-priority run that has gone past its limit to stop, once, and kill its
+        process group if it is still running low_kill_after_s after that."""
+        if self.child is None or self.limit_killed:
+            return
+        assert self.child_item is not None
+        if self.child_item["priority"] != "low":
+            return
+        now = time.monotonic()
+        if self.limit_stop_sent is None and now - self.child_started > self.low_limit_s:
+            self.child.send_signal(signal.SIGTERM)
+            self.limit_stop_sent = now
+            self.limit_message = (f"exceeded the {duration(self.low_limit_s)} limit for low-priority runs "
+                                  "and was asked to stop")
+        elif self.limit_stop_sent is not None and now - self.limit_stop_sent > self.low_kill_after_s:
+            # start_new_session made the child a process-group leader, so its group id is its pid
+            os.killpg(self.child.pid, signal.SIGKILL)
+            self.limit_killed = True
+            self.limit_message += (f", and was still running {duration(self.low_kill_after_s)} later, "
+                                   "so its process group was killed")
+        else:
+            return
+        self.child_item["message"] = self.limit_message
+        log(f"queue {self.child_item['id']}: qa run (pid {self.child.pid}) {self.limit_message}")
 
     def reap(self) -> None:
         if self.child is None or self.child.poll() is None:
@@ -246,6 +295,10 @@ class Dispatcher:
         assert self.child_item is not None
         code = self.child.returncode
         self.finish(self.child_item, code)
+        if self.limit_stop_sent is not None:
+            # The run ended because of the limit, which says more than how it ended: a run the
+            # limit stopped is otherwise "done" with result "stopped" and no message at all.
+            self.child_item["message"] = self.limit_message
         log(f"queue {self.child_item['id']}: qa run exited {code}: {self.child_item['status']}")
         self.child = self.child_item = None
         self.cancel_requested = False

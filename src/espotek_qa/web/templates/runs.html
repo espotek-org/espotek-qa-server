@@ -32,11 +32,12 @@
   <div class="box">
     <span class="pill {{ i.status }}">{{ i.status }}</span>{{ low_pill(i.priority) }} <span class="mono">{{ i.id }}</span>: {{ i.request | describe }}
     <div class="hint">{{ i.request | source_label }}, {{ i.request.targets | join(', ') if i.request.targets else 'every target the tester enables' }}. Queued {{ i.queued_at.replace('T', ' ') }}{% if i.started_at %}, started {{ i.started_at.replace('T', ' ') }}{% endif %}.</div>
+    {% if i.message %}<p class="msg">{{ i.message }}</p>{% endif %}
     <form class="inline" method="post" action="/queue/{{ i.id }}/cancel"><button type="submit">{{ 'Cancel' if i.status == 'queued' else 'Cancel and stop its run' }}</button></form>
   </div>
 {% endmacro %}
 <h2 id="queue">Queue</h2>
-<p class="hint">In the order they will start: what is running, then the waiting requests, then the owner's low-priority background runs, which start only when nothing else is waiting. A new release found by the tester's poll is tested before any of them.</p>
+<p class="hint">In the order they will start: what is running, then the waiting requests, then the owner's low-priority background runs, which start only when nothing else is waiting and are stopped after {{ low_limit_min }} minutes. A new release found by the tester's poll is tested before any of them.</p>
 <div class="panel">
   {% for c in status.pending %}
   <div class="box"><span class="pill pending">sent</span> {% if c.action == 'queue' %}{{ low_pill(c.priority) }} <span class="mono">{{ c.id }}</span>: {{ c.request | describe }}{% elif c.action == 'cancel' %}cancel <span class="mono">{{ c.id }}</span>{% elif c.action == 'stop' %}stop run <span class="mono">{{ c.run_id }}</span>{% else %}a request file the tester will refuse: {{ c.reason }}{% endif %}

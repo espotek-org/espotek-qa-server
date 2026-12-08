@@ -39,6 +39,10 @@ PRIORITIES = ("normal", "low")
 MAX_QUEUED = 10
 # Low-priority requests come only from the tester's admin account, and have a cap of their own.
 MAX_QUEUED_LOW = 300
+# A low-priority run is asked to stop this long after it started, and the dispatcher kills it if
+# it is still running this much later (dispatch.py). Here so that the site can say so.
+LOW_PRIORITY_LIMIT_S = 50 * 60
+LOW_PRIORITY_KILL_AFTER_S = 10 * 60
 ID = re.compile(r"[0-9a-f]{16}")
 RUN_ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{7}")
 

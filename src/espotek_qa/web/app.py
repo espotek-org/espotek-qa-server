@@ -184,7 +184,7 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
             notice = f"The cancel of {request.args['cancel']} was sent to the tester."
         return render_template("runs.html", runs=index()["runs"], status=status(), notice=notice, error=error,
                                form=form, targets=list(TARGETS), levels=LEVELS, max_repeat=MAX_REPEAT,
-                               known_ids=known_test_ids())
+                               known_ids=known_test_ids(), low_limit_min=spool.LOW_PRIORITY_LIMIT_S // 60)
 
     @app.get("/")
     def runs():
@@ -347,7 +347,10 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
 
     @app.get("/agents")
     def agents():
-        return Response(render_template("agents.txt", host=request.host), mimetype="text/plain; charset=utf-8")
+        return Response(render_template("agents.txt", host=request.host,
+                                        low_limit_min=spool.LOW_PRIORITY_LIMIT_S // 60,
+                                        low_kill_after_min=spool.LOW_PRIORITY_KILL_AFTER_S // 60),
+                        mimetype="text/plain; charset=utf-8")
 
     return app
 

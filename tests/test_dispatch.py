@@ -1,7 +1,9 @@
 """`qa dispatch` against a scratch QA home. The child `qa run` is a stand-in that behaves like
 one as far as the dispatcher can tell: it holds the run lock, records state/running.json,
 writes a run.json, prints the run's directory, and stops cleanly on SIGTERM. In mode "wait"
-it runs until it is stopped or the test creates <home>/go."""
+it runs until it is stopped or the test creates <home>/go. In mode "ignore-term" it hangs
+and ignores SIGTERM, with a `sleep` of its own in its process group (its pid in
+<home>/sleeper.pid)."""
 
 import json
 import os
@@ -31,13 +33,18 @@ stopped = False
 def term(signum, frame):
     global stopped
     stopped = True
-signal.signal(signal.SIGTERM, term)
+signal.signal(signal.SIGTERM, signal.SIG_IGN if mode == "ignore-term" else term)
 lock = open(home / "state" / "run.lock", "a")
 fcntl.flock(lock, fcntl.LOCK_EX)
 run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + os.urandom(4).hex()[:7]
 run = home / "results.noindex" / run_id
 run.mkdir(parents=True)
 (home / "state" / "running.json").write_text(json.dumps({"run_id": run_id, "pid": os.getpid()}))
+if mode == "ignore-term":
+    import subprocess
+    sleeper = subprocess.Popen(["sleep", "60"])
+    (home / "sleeper.pid").write_text(str(sleeper.pid))
+    time.sleep(30)
 deadline = time.monotonic() + 20
 while mode == "wait" and not stopped and not (home / "go").exists() and time.monotonic() < deadline:
     time.sleep(0.02)
@@ -261,6 +268,76 @@ def test_a_poll_that_died_holds_nothing_up(home: Path):
     holder.wait()
     holder.stdout.close()
     drive(d, lambda: item(d, "a" * 16)["status"] == "done")
+
+
+# --- the low-priority limit -----------------------------------------------------------------
+
+
+def limited(home: Path, mode: str, limit_s: float, kill_after_s: float) -> Dispatcher:
+    return Dispatcher(Paths(home), child_argv=standin(home, mode), poll_s=0.01, low_limit_s=limit_s,
+                      low_kill_after_s=kill_after_s)
+
+
+def alive(pid: int) -> bool:
+    """Whether a process exists and isn't a zombie waiting to be reaped."""
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return stat != "" and not stat.startswith("Z")
+
+
+def test_the_limits_default_to_fifty_minutes_and_ten_more_to_stop():
+    assert (spool.LOW_PRIORITY_LIMIT_S, spool.LOW_PRIORITY_KILL_AFTER_S) == (50 * 60, 10 * 60)
+    d = Dispatcher(Paths(Path("/nonexistent")))
+    assert (d.low_limit_s, d.low_kill_after_s) == (3000, 600)
+
+
+def test_a_low_priority_run_is_asked_to_stop_at_its_limit(home: Path):
+    d = limited(home, "wait", 0.5, 30)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "low"))
+    d.step()
+    drive(d, lambda: item(d, "a" * 16)["status"] not in ("queued", "running"))
+    i = item(d, "a" * 16)
+    # it stopped cleanly, and the message says why (a cancel's would be status cancelled)
+    assert (i["status"], i["result"]) == ("done", "stopped")
+    assert i["message"] == "exceeded the 0.5 s limit for low-priority runs and was asked to stop"
+    assert json.loads((home / "results.noindex" / i["run_id"] / "run.json").read_text())["result"] == "stopped"
+
+
+def test_a_low_priority_run_that_does_not_stop_has_its_process_group_killed(home: Path):
+    d = limited(home, "ignore-term", 0.3, 1.0)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "low"))
+    drive(d, lambda: (home / "sleeper.pid").exists() and (home / "sleeper.pid").read_text() != "")
+    sleeper = int((home / "sleeper.pid").read_text())
+    drive(d, lambda: item(d, "a" * 16)["message"] != "")
+    assert item(d, "a" * 16)["status"] == "running"  # asked to stop, and ignoring it
+    assert item(d, "a" * 16)["message"] == "exceeded the 0.3 s limit for low-priority runs and was asked to stop"
+    drive(d, lambda: item(d, "a" * 16)["status"] != "running")
+    i = item(d, "a" * 16)
+    assert (i["status"], i["run_id"]) == ("failed", None)  # it never got to print its run's directory
+    assert i["message"] == ("exceeded the 0.3 s limit for low-priority runs and was asked to stop, and was still "
+                            "running 1 s later, so its process group was killed")
+    deadline = time.monotonic() + 10
+    while alive(sleeper):  # the run's own process went with it
+        assert time.monotonic() < deadline, f"pid {sleeper} in the killed run's process group is still running"
+        time.sleep(0.05)
+    # the tester carries on with the queue
+    spool.write(home / "requests", spool.Queue("b" * 16, request(repeat=2), "normal"))
+    d.child_argv = standin(home, "quick")
+    d.step()
+    drive(d, lambda: item(d, "b" * 16)["status"] == "done")
+
+
+def test_a_normal_run_has_no_such_limit(home: Path):
+    d = limited(home, "wait", 0.1, 0.1)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    drive(d, lambda: (home / "state" / "running.json").exists())
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 0.5:
+        d.step()
+        time.sleep(0.02)
+    assert (item(d, "a" * 16)["status"], item(d, "a" * 16)["message"]) == ("running", "")
+    (home / "go").touch()
+    drive(d, lambda: item(d, "a" * 16)["status"] == "done")
+    assert (item(d, "a" * 16)["result"], item(d, "a" * 16)["message"]) == ("pass", "")
 
 
 def test_a_queue_recorded_before_priorities_is_migrated_once(home: Path, capsys):
