@@ -478,6 +478,11 @@ labrador repo. The server depends only on this:
 - Windows GUI work runs inside the auto-logged-on desktop through two
   scheduled tasks (`QA-User`, non-elevated, for `--auto-qa`; `QA-Elevated` for
   the installer), because processes started over ssh have no visible desktop.
+  Both task definitions set `<Priority>4</Priority>` (the Normal priority
+  class, as a user's double-click gives). Task Scheduler's default of 7 is
+  Below Normal with low I/O and memory priority, and until 2026-12-13 (UTC) the
+  app ran at that: Windows results from before then (the December exploration
+  campaign among them) are not comparable with later ones (FINDINGS.md).
   OpenGL comes from VMware Tools' SVGA 3D display driver, which the golden
   image installs from Fusion's own `isoimages/x86_x64/windows.iso` after
   checking setup's Authenticode signature (Broadcom); Windows alone has only

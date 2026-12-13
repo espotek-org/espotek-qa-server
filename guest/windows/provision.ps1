@@ -38,6 +38,10 @@ New-ItemProperty $eng -Name ScoobeSystemSettingEnabled -PropertyType DWord -Valu
 
 # schtasks.exe with a task definition, not Register-ScheduledTask: Windows 7 has no
 # ScheduledTasks module. Interactive token: the job runs in the logged-on desktop.
+# Priority 4 is the Normal priority class, how a user's double-click starts a program. Without
+# the element Task Scheduler uses 7: Below Normal, with low I/O and memory priority, and in
+# these always-busy guests the app's ordinary threads then waited seconds for a CPU
+# (FINDINGS.md, 2026-12-13).
 Write-Output 'scheduled tasks that run jobs inside the logged-on desktop session'
 foreach ($t in @(@{Name = 'QA-User'; Level = 'LeastPrivilege'; Job = 'C:\qa\job-user.json'},
                  @{Name = 'QA-Elevated'; Level = 'HighestAvailable'; Job = 'C:\qa\job-elevated.json'})) {
@@ -52,6 +56,7 @@ foreach ($t in @(@{Name = 'QA-User'; Level = 'LeastPrivilege'; Job = 'C:\qa\job-
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <ExecutionTimeLimit>PT6H</ExecutionTimeLimit>
+    <Priority>4</Priority>
     <AllowStartOnDemand>true</AllowStartOnDemand>
     <Enabled>true</Enabled>
   </Settings>

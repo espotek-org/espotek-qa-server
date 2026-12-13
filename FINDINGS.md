@@ -1341,6 +1341,46 @@ unless sent as the key `shift-;`.
 
 ## Windows guest
 
+### The scheduled tasks ran the app at Below Normal priority (2026-12-13)
+The December exploration campaign's F9 ("the sample stream stalled (no samples
+for 2 s)", 22 times on Windows, never elsewhere) and the Windows 11 soaks whose
+reader fell more than 10 s behind were neither the app nor librador. The task
+definitions in `guest/windows/provision.ps1` had no `<Priority>` element, and
+Task Scheduler's default is 7: the process tree under `QA-User` (svchost,
+powershell, cmd, labrador.exe) ran at the Below Normal priority class (thread
+base priority 6), I/O priority 1 and memory priority 2, in guests whose two
+virtual CPUs are never idle (Defender, post-install work, the app's own
+rendering, and on Windows 11 the console host `OpenConsole.exe` spinning at
+half to three quarters of a CPU). Threads at priority 6 then sat Ready
+without a CPU for seconds: thread starts, thread exits, heap allocations and
+10 ms sleeps. librador's raised USB threads were not affected, which is why
+streams stayed whole while everything else stalled.
+
+Measured with a QA-only build (`qa/f9-stallwatch2` on the labrador repo) that
+switched its own process between the launched priority and Normal every two
+minutes of one session; operations over 400 ms, launched against Normal:
+
+| Guest (run) | 10 ms sleeps | Thread starts | Thread exits and joins |
+|---|---|---|---|
+| windows11 (20261213-083054-d4c9c0b) | 180 vs 1 | 36 vs 0 | 42 vs 1 |
+| windows10-x86 (20261213-090154-d4c9c0b) | 97 vs 0 | 32 vs 0 | 30 vs 0 |
+| windows10 (20261213-092744-d4c9c0b) | 54 vs 0 | 10 vs 0 | 19 vs 0 |
+
+Ruled out in the same runs: librador's raised USB threads (as many stalls with
+the raise switched off), a paused guest or virtual CPU (watchdogs pinned to
+each CPU at time-critical priority were never more than 0.44 s late), and the
+threading library. One thread exit took 5 s at Normal priority on Windows 11,
+waiting on a kernel lock, and is unexplained.
+
+Both definitions now carry `<Priority>4</Priority>` (owner's decision,
+2026-12-14). The windows10, windows11 and windows10-x86 golden images were
+given the new definitions in place on 2026-12-13 (UTC): each was booted, both
+tasks re-registered and the image re-snapshotted, after a `QA-User` job had
+reported its priority class as BelowNormal before and Normal after (each
+image's `base.json` records `task_priority_4_at`). The parked Windows 7 images
+were not touched and get it when they are next built. The console host is left
+alone (owner: the app should run on slow CPUs anyway).
+
 ### Atmel's DFU driver takes the bootloader and leaves it without a driver (#457, 2026-11-27)
 Windows ranks all signed driver packages equally by default (the
 AllSigningEqual policy, on since Windows 7), so a device gets the
