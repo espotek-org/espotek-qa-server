@@ -728,11 +728,13 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
 - Long-running commands print progress (phase, counts, elapsed).
 - Default branch is `master`.
 
-## Commits in this repo (owner's decision, 2026-11-28)
+## Commits and pushes in this repo (owner's decisions, 2026-11-28 and 2026-12-14)
 This is an AI-led project, so in **this repo** agents commit as they go
-without asking first. This overrides the global rule that a commit needs the
-owner's explicit request each time. It covers commits only, with these
-conditions:
+without asking first, and since 2026-12-14 push their commits to `origin`
+without asking too (the owner: "Please push to espotek-qa-server as much as
+you want, and log this in claude.md. That is your project."). This overrides
+the global rule that a commit or a push needs the owner's explicit request
+each time. The conditions:
 - Commit each coherent change on its own once `uv run pytest` passes: a fix,
   a feature, a findings write-up. Don't let work pile up uncommitted, and
   don't commit a half-done change that would break the tester if deployed.
@@ -744,11 +746,13 @@ conditions:
   host-specific addresses (LAN or tailnet IPs and hostnames), account names
   and personal email addresses. `config.toml`, `secrets/` and anything under
   `/Users/Shared/espotek-qa` other than the app never go in.
-- Pushing to `origin` (espotek-org/espotek-qa-server) is publishing and still
-  needs the owner's word, as do tags, releases and history rewrites (amend,
-  rebase, force-push) of anything already pushed. The one standing exception
-  is the autonomous QA bot (see "Services on the tester"), which pushes its
-  own commits to `master` as a fast-forward; it never rewrites history.
+- Push to `origin` (espotek-org/espotek-qa-server) `master` as a
+  fast-forward, after the same checks as a commit: `uv run pytest` passes and
+  the diff has been read for what a public repo must not hold. Tags, releases
+  and history rewrites (amend, rebase, force-push) of anything already pushed
+  still need the owner's word. The autonomous QA bot (see "Services on the
+  tester") pushes its own commits to `master` the same way and never rewrites
+  history.
 - Committing doesn't deploy. The tester runs what `bootstrap.sh` copies to
   `/Users/Shared/espotek-qa/app`; deploying there is a separate step.
 - This applies to this repo only. Changes to espotek-org/labrador keep their
