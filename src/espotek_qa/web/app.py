@@ -1,9 +1,12 @@
 """Public results site (qa-results.espotek.com), served by waitress on localhost
 behind a Cloudflare tunnel. Labrador is open source and the results hold nothing
-confidential, so there is no login; agents use the /api/ routes.
+confidential, so reading needs no login; agents use the /api/ routes.
 
-It also takes requests to queue, cancel and stop runs (the owner made these controls
-public, 2026-11-28). It runs as the unprivileged `qaweb` account, which can read the
+It also takes requests to queue, cancel and stop runs, and those need the API key (the
+owner, 2026-12-16: until then they were public, and an outside tool used the queue's free
+text to send orders to the AI agents that read it). Every POST is checked in one place,
+require_key(), so a control added later needs the key too. API clients send the key as a
+bearer token; a browser enters it once on /key, which keeps it in a cookie. The site runs as the unprivileged `qaweb` account, which can read the
 results directory and add files to one spool directory, and that is all it does: it never
 starts or signals a process and never reads the tester's config. It checks a request with
 the same code the dispatcher uses, so that most mistakes get a specific answer at once,
@@ -14,6 +17,7 @@ from the tester's admin account (spool.py).
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from pathlib import Path
@@ -29,6 +33,9 @@ from ..request import LEVELS, MAX_REPEAT, RunRequest, Source, parse_tests
 
 # Groups of the results the server records itself, which no --auto-qa selection names.
 SERVER_GROUPS = ("install", "board", "auto_qa")
+# The cookie a browser keeps the API key in once /key has checked it, and for how long.
+KEY_COOKIE = "qa_key"
+KEY_COOKIE_S = 90 * 24 * 3600
 EMPTY_FORM = MultiDict({"source": "release", "branch": "", "level": "standard", "tests": "", "repeat": "1"})
 
 
@@ -64,7 +71,7 @@ def request_from_api(body) -> RunRequest:
     return RunRequest.from_json(optional | body | {"origin": "web"})
 
 
-def create_app(results_dir: Path, spool_dir: Path) -> Flask:
+def create_app(results_dir: Path, spool_dir: Path, api_key: str) -> Flask:
     app = Flask(__name__)
 
     @app.template_filter("describe")
@@ -101,6 +108,45 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
         origin = request.headers.get("Origin")
         if request.method == "POST" and origin is not None and urlparse(origin).netloc != request.host:
             abort(403)
+
+    # --- the API key ------------------------------------------------------------
+
+    def is_key(given: str) -> bool:
+        return hmac.compare_digest(given.encode(), api_key.encode())
+
+    def has_key() -> bool:
+        """Whether this request carries the API key: as a bearer token, or in the cookie /key set."""
+        auth = request.authorization
+        if auth is not None and auth.type == "bearer" and auth.token is not None:
+            return is_key(auth.token)
+        return is_key(request.cookies.get(KEY_COOKIE, ""))  # a visitor without the key has no cookie
+
+    app.jinja_env.globals["has_key"] = has_key
+
+    @app.before_request
+    def require_key():
+        """Every POST needs the key, whatever its route, except the one that enters it."""
+        if request.method != "POST" or request.path == "/key" or has_key():
+            return None
+        if request.path.startswith("/api/"):
+            resp, code = api_error(401, "this needs the API key, as the header Authorization: Bearer <key>")
+            resp.headers["WWW-Authenticate"] = "Bearer"
+            return resp, code
+        return render_template("key.html", error="Nothing was done: this needs the API key."), 401
+
+    @app.get("/key")
+    def key_page():
+        return render_template("key.html", error=None)
+
+    @app.post("/key")
+    def enter_key():
+        if not is_key(request.form["key"].strip()):
+            return render_template("key.html", error="That isn't the API key."), 401
+        resp = redirect("/", 303)
+        # Strict: no other site's link or form can use it.
+        resp.set_cookie(KEY_COOKIE, api_key, max_age=KEY_COOKIE_S, httponly=True, samesite="Strict",
+                        secure=request.host.split(":")[0] not in ("localhost", "127.0.0.1"))
+        return resp
 
     # --- data -----------------------------------------------------------------
 
@@ -355,11 +401,14 @@ def create_app(results_dir: Path, spool_dir: Path) -> Flask:
     return app
 
 
-def serve(results_dir: Path, spool_dir: Path, port: int) -> None:
+def serve(results_dir: Path, spool_dir: Path, key_file: Path, port: int) -> None:
     from waitress import serve as waitress_serve
 
     if not spool_dir.is_dir():
         raise FileNotFoundError(f"{spool_dir}: the spool directory doesn't exist (bootstrap.sh creates it)")
-    app = create_app(results_dir, spool_dir)
+    api_key = key_file.read_text().strip()
+    if len(api_key) < 32:
+        raise ValueError(f"{key_file}: the API key must be at least 32 characters, got {len(api_key)}")
+    app = create_app(results_dir, spool_dir, api_key)
     print(f"serving {results_dir} on 127.0.0.1:{port}, requests to {spool_dir}", flush=True)
     waitress_serve(app, host="127.0.0.1", port=port, threads=8, ident="labrador-qa")

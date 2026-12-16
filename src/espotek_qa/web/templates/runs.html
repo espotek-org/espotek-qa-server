@@ -14,7 +14,7 @@
     <div><a href="/runs/{{ r.run_id }}/{{ t.id }}">{{ t.id }}</a>{% if t.progress %}: {{ progress_text(t.progress) }}, {{ t.progress.phase }}{% endif %}</div>
     {% if t.progress %}{{ progress_bar(t.progress) }}{% if t.progress.line %}<p class="msg">{{ t.progress.line }}</p>{% endif %}{% endif %}
     {% endfor %}
-    <p class="hint">{{ r.targets | selectattr('status', 'equalto', 'done') | list | length }} of {{ r.targets | length }} targets done. The run's page has a stop control.</p>
+    <p class="hint">{{ r.targets | selectattr('status', 'equalto', 'done') | list | length }} of {{ r.targets | length }} targets done. {% if has_key() %}The run's page has a stop control.{% endif %}</p>
   </div>
   {% else %}
   <div class="box muted">Nothing is running.</div>
@@ -33,7 +33,7 @@
     <span class="pill {{ i.status }}">{{ i.status }}</span>{{ low_pill(i.priority) }} <span class="mono">{{ i.id }}</span>: {{ i.request | describe }}
     <div class="hint">{{ i.request | source_label }}, {{ i.request.targets | join(', ') if i.request.targets else 'every target the tester enables' }}. Queued {{ i.queued_at.replace('T', ' ') }}{% if i.started_at %}, started {{ i.started_at.replace('T', ' ') }}{% endif %}.</div>
     {% if i.message %}<p class="msg">{{ i.message }}</p>{% endif %}
-    <form class="inline" method="post" action="/queue/{{ i.id }}/cancel"><button type="submit">{{ 'Cancel' if i.status == 'queued' else 'Cancel and stop its run' }}</button></form>
+    {% if has_key() %}<form class="inline" method="post" action="/queue/{{ i.id }}/cancel"><button type="submit">{{ 'Cancel' if i.status == 'queued' else 'Cancel and stop its run' }}</button></form>{% endif %}
   </div>
 {% endmacro %}
 <h2 id="queue">Queue</h2>
@@ -70,10 +70,11 @@
 </details>
 {% endif %}
 
+{% if has_key() %}
 <details id="queue-form" style="margin-top: 16px;" {% if error %}open{% endif %}>
 <summary><b>Queue a run</b></summary>
 <form class="panel box" method="post" action="/queue" style="margin-top: 8px;">
-  <p class="hint" style="margin-top: 0;">Anyone can queue, cancel and stop runs here. At most {{ queue.max_queued }} requests can wait at once, not counting the owner's low-priority background runs, and a request identical to one already waiting (low-priority runs included) is refused. Runs take turns one at a time, and a new release found by the tester's poll is tested before anything queued starts.</p>
+  <p class="hint" style="margin-top: 0;">At most {{ queue.max_queued }} requests can wait at once, not counting the owner's low-priority background runs, and a request identical to one already waiting (low-priority runs included) is refused. Runs take turns one at a time, and a new release found by the tester's poll is tested before anything queued starts.</p>
   <label>Build</label>
   <label class="check"><input type="radio" name="source" value="release" {% if form.source == 'release' %}checked{% endif %}> the published release</label>
   <label class="check"><input type="radio" name="source" value="qa-release" {% if form.source == 'qa-release' %}checked{% endif %}> a QA release branch</label>
@@ -96,6 +97,9 @@
   <p><button type="submit">Queue the run</button></p>
 </form>
 </details>
+{% else %}
+<p class="muted">Queueing, cancelling and stopping runs needs the <a href="/key">API key</a>.</p>
+{% endif %}
 
 <h1 style="margin-top: 28px;">Runs</h1>
 <p class="muted">Each run installs one release in fresh environments with a real Labrador attached, then runs the installed app's own <code>--auto-qa</code>. The newest run is first.</p>

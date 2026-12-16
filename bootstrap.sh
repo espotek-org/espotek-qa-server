@@ -196,6 +196,18 @@ chmod -N "$QA_HOME/requests"
 chmod +a "$WEB_USER allow list,search,add_file,delete_child,readattr,readextattr,readsecurity" "$QA_HOME/requests"
 ls -led "$QA_HOME/requests"
 
+step "API key that queueing, cancelling and stopping on the results site need"
+# $QA_HOME/secrets/queue-key is the original (admin only). '$WEB_USER' gets a copy only it can
+# read: $MAC_USER, which runs the app under test, is in the same group. To change the key,
+# delete the original, rerun this, and give the new one to everything that uses it.
+if [ ! -f "$QA_HOME/secrets/queue-key" ]; then
+  (umask 077; rand 48 > "$QA_HOME/secrets/queue-key")
+  echo "wrote a new key to $QA_HOME/secrets/queue-key"
+fi
+WEB_KEY="$WEB_HOME/.config/espotek-qa-queue-key"
+sudo install -d -o "$WEB_USER" -g staff -m 700 "$WEB_HOME/.config"
+sudo install -o "$WEB_USER" -g staff -m 400 "$QA_HOME/secrets/queue-key" "$WEB_KEY"
+
 step "Cloudflare tunnel for $HOSTNAME_PUBLIC"
 if [ -n "$TUNNEL_CREDS" ]; then
   tid=$(sed -n 's/.*"TunnelID":"\([^"]*\)".*/\1/p' "$TUNNEL_CREDS")
@@ -392,6 +404,7 @@ install_daemon com.espotek.qa.web <<EOF
     <string>--results-dir</string><string>$QA_HOME/results.noindex</string>
     <string>--port</string><string>$WEB_PORT</string>
     <string>--spool-dir</string><string>$QA_HOME/requests</string>
+    <string>--key-file</string><string>$WEB_KEY</string>
   </array>
   <key>EnvironmentVariables</key><dict><key>HOME</key><string>$WEB_HOME</string></dict>
   <key>RunAtLoad</key><true/>

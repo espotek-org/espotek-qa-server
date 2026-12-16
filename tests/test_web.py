@@ -13,7 +13,7 @@ def results(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def client(results: Path):
-    return create_app(results, results.parent / "requests").test_client()
+    return create_app(results, results.parent / "requests", "k" * 48).test_client()
 
 
 def test_pages_and_api_are_public(client):

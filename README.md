@@ -7,8 +7,8 @@ looped back into the scope) watches for new releases of
 one the way a user would on Linux (.deb and AppImage), Windows and macOS, runs
 the installed app's own QA (`labrador --auto-qa <dir>`: hardware loopback and
 GUI tests), and publishes the results, screenshots included, to a public site
-that shows each run as it goes and where anyone can queue, cancel or stop a
-run.
+that shows each run as it goes and where maintainers with the API key can queue,
+cancel or stop a run.
 
 How it works and why it's built this way: [CLAUDE.md](CLAUDE.md).
 
@@ -26,7 +26,7 @@ cd espotek-qa-server
 ./bootstrap.sh --tunnel-credentials <tunnel-id>.json
 ```
 
-What it does, in order (rerunning it is safe and is how you deploy changes):
+What it does, in order (rerunning it is safe, and `qa-deploy` runs it to deploy a change):
 
 1. Turns sleep off and enables restart after power loss.
 2. Installs the Xcode Command Line Tools, then MacPorts (Homebrew no longer
@@ -34,11 +34,13 @@ What it does, in order (rerunning it is safe and is how you deploy changes):
    VMware Fusion is installed, signed by VMware and set up.
 3. Installs uv (for this server's own Python), copies this checkout to `/Users/Shared/espotek-qa/app`,
    links `qa` into `/usr/local/bin`, and installs `qa-deploy` there, the one
-   command the QA bot's deploy key may run (it deploys a commit on GitHub's
-   `master` with this script; CLAUDE.md, "Deploying to the tester").
+   command the QA bot's deploy key may run (it deploys a commit the owner
+   approved by merging its pull request, with this script; CLAUDE.md,
+   "Deploying to the tester").
 4. Creates the SSH key the runner uses for its guests, and `config.toml`.
 5. Creates `qaweb`, an unprivileged account that runs the public-facing
-   pieces: the results site and the Cloudflare tunnel.
+   pieces: the results site and the Cloudflare tunnel. Makes the API key that
+   the site's controls need, `/Users/Shared/espotek-qa/secrets/queue-key`.
 6. Creates `qamac`, the standard account the macOS target runs in, and makes
    it the auto-login user (reboot once afterwards). A virtual display stays
    up in its session, so the macOS target has a screen with the lid closed.
@@ -180,8 +182,11 @@ repeated many times gets a pass count per test.
 The front page shows what is running and the queue, and has a form to queue a
 run: the published release or a `qa/<name>` QA release branch, some or all
 targets, the suite level, a test selection and a repeat count. A running run's
-page has a stop control. There is no login, so at most 10 requests can wait
-and a request identical to one already waiting is refused. The site never
+page has a stop control. Reading needs no login. The controls need the API key:
+enter it once on the site's `/key` page, or send it as `Authorization: Bearer
+<key>` to the API; every POST without it gets 401. `qa queue` and `qa stop` on
+the tester itself need no key. At most 10 requests can wait, and a request
+identical to one already waiting is refused. The site never
 runs anything itself: it leaves each request in the spool for `qa dispatch`.
 Agents should read `/agents` there, which describes the JSON API, the
 controls included.

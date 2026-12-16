@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}API key · Labrador QA{% endblock %}
+{% block body %}
+<p><a href="/">← All runs</a></p>
+<h1>API key</h1>
+{% if error %}<p class="notice bad">{{ error }}</p>{% endif %}
+{% if has_key() %}
+<p>This browser has the key, so it can queue, cancel and stop runs.</p>
+{% else %}
+<p class="muted">Anyone can read the results. Queueing, cancelling and stopping runs needs the API key, which the project's maintainers have.</p>
+<form class="panel box" method="post" action="/key">
+  <label>Key <input type="password" name="key" required autocomplete="current-password" size="40"></label>
+  <button type="submit">Use this key</button>
+  <p class="hint">This browser then remembers it for 90 days.</p>
+</form>
+{% endif %}
+{% endblock %}

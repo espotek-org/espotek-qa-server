@@ -250,7 +250,20 @@ def cmd_platforms(args: argparse.Namespace) -> int:
 def cmd_web(args: argparse.Namespace) -> int:
     from .web.app import serve
 
-    serve(Path(args.results_dir), Path(args.spool_dir), args.port)
+    serve(Path(args.results_dir), Path(args.spool_dir), Path(args.key_file), args.port)
+    return 0
+
+
+def cmd_approved(args: argparse.Namespace) -> int:
+    """Exits 0 if the owner approved this commit for the tester, 1 saying why not."""
+    from .approval import NotApproved, approving_pull_request
+
+    try:
+        pr = approving_pull_request(args.commit)
+    except NotApproved as e:
+        print(f"qa approved: {e}", file=sys.stderr)
+        return 1
+    print(f"{args.commit} was approved: {pr['html_url']}, merged by {pr['merged_by']['login']}")
     return 0
 
 
@@ -310,9 +323,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--images", action="store_true", help="only those that run in a golden VM image")
     p.set_defaults(fn=cmd_platforms)
 
+    p = sub.add_parser("approved", help="whether the owner approved a commit of this repo for the tester "
+                                        "(qa-deploy asks this before it deploys one)")
+    p.add_argument("commit", help="the full commit hash")
+    p.set_defaults(fn=cmd_approved)
+
     p = sub.add_parser("web", help="serve the results site (runs as the qaweb account)")
     p.add_argument("--results-dir", required=True)
     p.add_argument("--spool-dir", required=True, help="where the site drops queue, cancel and stop requests")
+    p.add_argument("--key-file", required=True, help="holds the API key that queueing, cancelling and stopping need")
     p.add_argument("--port", type=int, required=True, help="listens on 127.0.0.1 only; cloudflared fronts it")
     p.set_defaults(fn=cmd_web)
     return ap

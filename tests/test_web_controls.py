@@ -10,7 +10,9 @@ from results_tree import LOW_QUEUED, QUEUED, RUNNING, STOPPED, TIMED_OUT, build
 
 from espotek_qa import spool
 from espotek_qa.request import RunRequest, Source
-from espotek_qa.web.app import create_app
+from espotek_qa.web.app import KEY_COOKIE, create_app
+
+KEY = "0123456789abcdef" * 3
 
 FORM = {"source": "release", "branch": "", "level": "quick", "tests": "hw.gain, *_831hz", "repeat": "5",
         "targets": ["windows11", "macos"]}
@@ -27,8 +29,17 @@ def spool_dir(results: Path) -> Path:
 
 
 @pytest.fixture
+def stranger(results: Path, spool_dir: Path):
+    """A visitor without the API key."""
+    return create_app(results, spool_dir, KEY).test_client()
+
+
+@pytest.fixture
 def client(results: Path, spool_dir: Path):
-    return create_app(results, spool_dir).test_client()
+    """A browser the API key was entered in."""
+    client = create_app(results, spool_dir, KEY).test_client()
+    assert client.post("/key", data={"key": f" {KEY}\n"}).status_code == 303
+    return client
 
 
 def sent(spool_dir: Path) -> list:
@@ -181,6 +192,56 @@ def test_the_run_page_shows_what_came_of_a_stop(client):
     assert f"run {STOPPED} was asked to stop" in client.get(f"/runs/{STOPPED}").get_data(as_text=True)
 
 
+# --- the API key ----------------------------------------------------------------------------
+
+
+def test_every_post_route_needs_the_key(stranger, spool_dir: Path):
+    """Walks the app's own routes, so that one added later is covered too."""
+    params = {"item_id": QUEUED, "run_id": RUNNING}
+    posts = [r for r in stranger.application.url_map.iter_rules() if "POST" in r.methods and r.rule != "/key"]
+    assert len(posts) == 6
+    for rule in posts:
+        path = stranger.application.url_map.bind("localhost").build(
+            rule.endpoint, {a: params[a] for a in rule.arguments}, method="POST")
+        for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": f"Bearer {KEY}x"},
+                        {"Authorization": f"Basic {KEY}"}, {"Authorization": "Bearer"},
+                        {"Cookie": f"{KEY_COOKIE}=wrong"}, {"X-Api-Key": KEY}):
+            resp = stranger.post(path, data=FORM, headers=headers)
+            assert resp.status_code == 401, (path, headers)
+        if path.startswith("/api/"):
+            assert "Authorization: Bearer" in resp.get_json()["error"]
+            assert resp.headers["WWW-Authenticate"] == "Bearer"
+    assert sent(spool_dir) == []
+
+
+def test_the_key_as_a_bearer_token_opens_the_api(stranger, spool_dir: Path):
+    auth = {"Authorization": f"Bearer {KEY}"}
+    body = {"source": {"kind": "qa-release", "ref": "qa/x"}}
+    assert stranger.post("/api/queue", json=body, headers=auth).status_code == 202
+    assert stranger.post(f"/api/queue/{QUEUED}/cancel", headers=auth).status_code == 202
+    assert [type(c) for c in sent(spool_dir)] == [spool.Queue, spool.Cancel]
+    assert stranger.post("/api/queue", json=body).status_code == 401  # the token isn't remembered
+
+
+def test_a_stranger_sees_the_results_and_no_controls(stranger):
+    page = stranger.get("/").get_data(as_text=True)
+    assert "<form" not in page and "Queue a run" not in page and '<a href="/key">API key</a>' in page
+    assert QUEUED in page  # the queue itself stays public
+    assert "Stop this run" not in stranger.get(f"/runs/{RUNNING}").get_data(as_text=True)
+
+
+def test_entering_the_key(stranger):
+    resp = stranger.post("/key", data={"key": "guess"})
+    assert resp.status_code == 401 and "That isn&#39;t the API key." in resp.get_data(as_text=True)
+    assert "Set-Cookie" not in resp.headers
+    resp = stranger.post("/key", data={"key": KEY}, base_url="https://qa-results.example")
+    assert resp.status_code == 303
+    for attribute in ("Secure", "HttpOnly", "SameSite=Strict"):
+        assert attribute in resp.headers["Set-Cookie"]
+    page = stranger.get("/key", base_url="https://qa-results.example").get_data(as_text=True)
+    assert "This browser has the key" in page and KEY not in page
+
+
 # --- the JSON API ---------------------------------------------------------------------------
 
 
@@ -235,6 +296,7 @@ def test_controls_are_documented_for_agents(client):
     for route in ("POST /api/queue", "POST /api/queue/<id>/cancel", "POST /api/runs/<run_id>/stop"):
         assert route in text
     assert "read-only" not in text
+    assert "Authorization: Bearer <key>" in text and KEY not in text
 
 
 def test_agents_are_told_what_low_priority_means(client):
