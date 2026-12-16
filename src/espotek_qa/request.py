@@ -12,7 +12,7 @@ The suite options are the app's own (espotek-org/labrador, Unified_App/docs/auto
 
 A request for the standard level, every test, once, passes none of them: a release is
 tested with exactly `labrador --auto-qa <out_dir>`, which builds from before the options
-understand too. Requests can arrive from the public results site, so every field is
+understand too. Requests arrive from the results site too, so every field is
 checked here, and nothing that fails the check reaches a command line."""
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ class RunRequest:
 
     @classmethod
     def from_json(cls, data: Any) -> RunRequest:
-        """Strict: these come from files anyone on the results site can cause to be written."""
+        """Strict: these come from files that requests to the results site cause to be written."""
         keys = {"source", "targets", "level", "tests", "repeat", "origin"}
         if not isinstance(data, dict) or set(data) != keys:
             raise ValueError(f"a run request must be an object with exactly the keys {', '.join(sorted(keys))}")

@@ -250,7 +250,7 @@ def cmd_platforms(args: argparse.Namespace) -> int:
 def cmd_web(args: argparse.Namespace) -> int:
     from .web.app import serve
 
-    serve(Path(args.results_dir), Path(args.spool_dir), args.port)
+    serve(Path(args.results_dir), Path(args.spool_dir), Path(args.key_file), args.port)
     return 0
 
 
@@ -313,6 +313,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("web", help="serve the results site (runs as the qaweb account)")
     p.add_argument("--results-dir", required=True)
     p.add_argument("--spool-dir", required=True, help="where the site drops queue, cancel and stop requests")
+    p.add_argument("--key-file", required=True, help="holds the API key that queueing, cancelling and stopping need")
     p.add_argument("--port", type=int, required=True, help="listens on 127.0.0.1 only; cloudflared fronts it")
     p.set_defaults(fn=cmd_web)
     return ap

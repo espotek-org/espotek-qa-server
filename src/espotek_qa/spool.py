@@ -6,7 +6,7 @@
     {"action": "cancel", "id": <id>}
     {"action": "stop", "run_id": <run id>}
 
-Anyone who can reach the site can cause these to be written, so a file is never trusted:
+The site writes them for whoever has its API key, so a file is never trusted:
 read() opens it without following links, refuses anything that isn't a small regular
 file with one link, parses it strictly, and checks the request with RunRequest. Writers
 put the file in place atomically: a temporary dot-file, then a rename.
@@ -35,7 +35,7 @@ from .request import RunRequest
 
 MAX_BYTES = 4096
 PRIORITIES = ("normal", "low")
-# At most this many normal requests wait in the queue; the site is public and has no login.
+# At most this many normal requests wait in the queue; one board takes them in turn.
 MAX_QUEUED = 10
 # Low-priority requests come only from the tester's admin account, and have a cap of their own.
 MAX_QUEUED_LOW = 300
