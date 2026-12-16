@@ -254,6 +254,19 @@ def cmd_web(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_approved(args: argparse.Namespace) -> int:
+    """Exits 0 if the owner approved this commit for the tester, 1 saying why not."""
+    from .approval import NotApproved, approving_pull_request
+
+    try:
+        pr = approving_pull_request(args.commit)
+    except NotApproved as e:
+        print(f"qa approved: {e}", file=sys.stderr)
+        return 1
+    print(f"{args.commit} was approved: {pr['html_url']}, merged by {pr['merged_by']['login']}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     from .spool import LOW_PRIORITY_KILL_AFTER_S, LOW_PRIORITY_LIMIT_S, PRIORITIES
 
@@ -309,6 +322,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("platforms", help="print the enabled platforms")
     p.add_argument("--images", action="store_true", help="only those that run in a golden VM image")
     p.set_defaults(fn=cmd_platforms)
+
+    p = sub.add_parser("approved", help="whether the owner approved a commit of this repo for the tester "
+                                        "(qa-deploy asks this before it deploys one)")
+    p.add_argument("commit", help="the full commit hash")
+    p.set_defaults(fn=cmd_approved)
 
     p = sub.add_parser("web", help="serve the results site (runs as the qaweb account)")
     p.add_argument("--results-dir", required=True)

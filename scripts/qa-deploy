@@ -1,14 +1,20 @@
 #!/bin/bash
 # Deploys a commit of espotek-org/espotek-qa-server to this tester the way a person
 # would: a clean checkout of that commit, then ./bootstrap.sh --skip-vms from it. Only
-# a commit on GitHub's master is deployed, so everything the tester runs this way is
-# public and was put on master by someone with write access to the repo.
+# a commit the owner approved is deployed: it must be on GitHub's master, and be what
+# merging a pull request there produced, with the owner as the one who merged it
+# (`qa approved`, src/espotek_qa/approval.py). The check is the deployed app's, never the
+# one in the commit being asked for.
 #
 # It is the forced command of the QA bot's deploy key in the admin account's
 # ~/.ssh/authorized_keys (CLAUDE.md, "Deploying to the tester"), so its request comes
 # in SSH_ORIGINAL_COMMAND, and nothing else can be run with that key:
 #
 #   ssh <tester> deploy <40-character commit hash>
+#
+# Anyone with a shell on the tester deploys through it too, so that there is one way:
+#
+#   SSH_ORIGINAL_COMMAND="deploy <40-character commit hash>" /usr/local/bin/qa-deploy
 #
 # bootstrap.sh goes before the run queue: it holds the hold lock, so nothing new
 # starts from the queue, and waits (at most 75 min) for the run in progress to end.
@@ -31,6 +37,10 @@ deploy() {
      || ! git -C "$SRC" merge-base --is-ancestor "$sha" origin/master; then
     echo "qa-deploy: refused: $sha is not a commit on espotek-org/espotek-qa-server's master" >&2
     return 3
+  fi
+  if ! /usr/local/bin/qa approved "$sha"; then
+    echo "qa-deploy: refused: $sha has no approval from the owner" >&2
+    return 4
   fi
   git -C "$SRC" checkout --quiet --force --detach "$sha"
   git -C "$SRC" clean --quiet -fdx
