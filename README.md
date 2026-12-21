@@ -126,7 +126,10 @@ Apple has no unattended install, so this one is made by hand, with
    1920x1080. Leave nothing else in it: every build under test can read it.
 2. Put OSX-KVM's `OVMF_CODE_4M.fd`, `OpenCore.qcow2` and SMC key string in
    `/var/lib/qa-vms/macos/` as `code.fd`, `opencore.qcow2` and `osk`
-   (`root:qavm`, mode 640).
+   (`root:qavm`, mode 640). In OpenCore's `config.plist` turn
+   `Misc/Boot/ShowPicker` off and set `Misc/Security/ScanPolicy` to 65795 (APFS
+   on SATA disks only). A default chosen in its boot menu isn't kept, and the
+   menu waits for ever.
 3. As root, `qa_vm.py ctl "build-new macos"`, put the disk (qcow2) and the
    firmware variables in `build/` as `disk.qcow2` and `vars.fd`, owned by
    `qavm-macos`, and seal it: `echo '{"platform": "macos", ...}' | qa_vm.py ctl
