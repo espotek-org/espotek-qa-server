@@ -1,0 +1,37 @@
+# The controller VM's QEMU: installed as /etc/apparmor.d/qa-controller by host/setup.sh.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile qa-controller flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+  include <abstractions/python>
+
+  network inet stream,
+  network inet dgram,
+  unix,
+  signal (receive),
+  signal (send) peer=qa-controller,
+  signal (send) peer=qa-controller//&unconfined,
+  /sys/bus/nd/devices/ r,
+
+  /usr/bin/python3* mrix,
+  /usr/bin/env rix,
+  /usr/local/lib/espotek-qa/controller-poweroff rix,
+  /usr/bin/qemu-system-x86_64 mrix,
+  /usr/lib/x86_64-linux-gnu/qemu/** mr,
+  /usr/share/{qemu,seabios,ovmf,OVMF,ipxe}/** r,
+  /usr/lib/ipxe/** r,
+  /dev/kvm rw,
+  @{PROC}/@{pid}/** r,
+  owner @{PROC}/@{pid}/task/@{tid}/comm rw,
+  /proc/sys/vm/{overcommit_memory,max_map_count} r,
+  /sys/devices/system/** r,
+  /sys/kernel/mm/transparent_hugepage/** r,
+  /sys/module/{kvm,kvm_intel}/parameters/* r,
+
+  owner /var/lib/qa-controller/ r,
+  owner /var/lib/qa-controller/** rwk,
+  owner /tmp/** rwk,
+  owner /var/tmp/** rwk,
+}

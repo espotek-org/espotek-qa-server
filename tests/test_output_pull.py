@@ -138,7 +138,7 @@ def test_get_files_fetches_through_one_sftp_batch_and_renames_into_place(tmp_pat
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     monkeypatch.setattr(guest_module.subprocess, "run", fake_run)
-    g = Guest("qa-linux", "192.0.2.10")
+    g = Guest("qa-linux", "192.0.2.10", 22)
     g.get_files("qa-run/out-pull", ["report.json", "captures/a b.csv"], tmp_path / "auto-qa")
     (argv, batch), = calls
     assert argv[0] == "sftp" and argv[-3:] == ["-b", "-", "qa@192.0.2.10"]
@@ -153,4 +153,4 @@ def test_get_files_fails_loudly_when_sftp_does(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(guest_module.subprocess, "run",
                         lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "File not found"))
     with pytest.raises(RuntimeError, match="sftp exited 1"):
-        Guest("qa-linux", "192.0.2.10").get_files("qa-run/out-pull", ["report.json"], tmp_path / "auto-qa")
+        Guest("qa-linux", "192.0.2.10", 22).get_files("qa-run/out-pull", ["report.json"], tmp_path / "auto-qa")

@@ -1,0 +1,31 @@
+#cloud-config
+# The QA controller VM. host/controller.sh fills in the ssh keys. bootstrap.sh, run inside it
+# from a checkout of this repo, installs the harness, the results site and the services.
+hostname: qa-controller
+manage_etc_hosts: true
+users:
+  - name: qa
+    gecos: Labrador QA
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+{{SSH_KEYS}}
+ssh_pwauth: false
+disable_root: true
+package_update: true
+package_upgrade: true
+packages: [ca-certificates, curl, git, rsync, unattended-upgrades]
+write_files:
+  # Security updates by themselves, and a reboot when one needs it, at a quiet hour. A run in
+  # progress is closed as abandoned by the next one, as after a power cut.
+  - path: /etc/apt/apt.conf.d/52espotek-qa
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "true";
+      Unattended-Upgrade::Automatic-Reboot-Time "04:30";
+swap:
+  filename: /swapfile
+  size: 2147483648
+  maxsize: 2147483648
+timezone: Australia/Melbourne

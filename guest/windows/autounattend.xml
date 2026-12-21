@@ -2,8 +2,8 @@
 <!--
   Unattended Windows 10 or 11 install for the QA guests. `qa vm build <platform>` fills in
   {{ARCH}} (amd64 or x86) and {{PASSWORD}} and puts this on a config CD next to
-  qa-firstlogon.ps1 and the OpenSSH MSI. 32-bit Windows boots from Fusion's 32-bit UEFI
-  firmware, so both architectures use the same GPT layout.
+  qa-firstlogon.ps1 and the OpenSSH MSI. The disk layout is disk-uefi.xml, or disk-bios.xml for
+  32-bit Windows, whose VM boots by BIOS.
   The product key is Microsoft's published generic KMS client key for Windows
   10/11 Pro: it only selects the edition, and Windows stays unactivated.
   Disk 0 is the NVMe drive (IDE on 32-bit Windows 10). The LabConfig keys bypass Windows 11's TPM, Secure
@@ -25,25 +25,9 @@
         <RunSynchronousCommand wcm:action="add"><Order>3</Order><Path>reg add HKLM\System\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
         <RunSynchronousCommand wcm:action="add"><Order>4</Order><Path>reg add HKLM\System\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path></RunSynchronousCommand>
       </RunSynchronous>
-      <DiskConfiguration>
-        <Disk wcm:action="add">
-          <DiskID>0</DiskID>
-          <WillWipeDisk>true</WillWipeDisk>
-          <CreatePartitions>
-            <CreatePartition wcm:action="add"><Order>1</Order><Type>EFI</Type><Size>260</Size></CreatePartition>
-            <CreatePartition wcm:action="add"><Order>2</Order><Type>MSR</Type><Size>16</Size></CreatePartition>
-            <CreatePartition wcm:action="add"><Order>3</Order><Type>Primary</Type><Extend>true</Extend></CreatePartition>
-          </CreatePartitions>
-          <ModifyPartitions>
-            <ModifyPartition wcm:action="add"><Order>1</Order><PartitionID>1</PartitionID><Label>System</Label><Format>FAT32</Format></ModifyPartition>
-            <ModifyPartition wcm:action="add"><Order>2</Order><PartitionID>2</PartitionID></ModifyPartition>
-            <ModifyPartition wcm:action="add"><Order>3</Order><PartitionID>3</PartitionID><Label>Windows</Label><Letter>C</Letter><Format>NTFS</Format></ModifyPartition>
-          </ModifyPartitions>
-        </Disk>
-      </DiskConfiguration>
-      <ImageInstall>
+{{DISK}}      <ImageInstall>
         <OSImage>
-          <InstallTo><DiskID>0</DiskID><PartitionID>3</PartitionID></InstallTo>
+          <InstallTo><DiskID>0</DiskID><PartitionID>{{WINDOWS_PARTITION}}</PartitionID></InstallTo>
           <InstallToAvailablePartition>false</InstallToAvailablePartition>
         </OSImage>
       </ImageInstall>

@@ -1,0 +1,70 @@
+#!/bin/bash
+# Set up a Linux KVM host for the Labrador QA VMs: the users, the control script, the sandboxing
+# and the network fence. Run as root from a checkout of this repo; safe to run again.
+#
+#   sudo host/setup.sh
+#
+# It creates no VM. README.md has the steps that follow: the controller VM (host/controller.sh),
+# then `qa vm build <platform>` from inside it, and the macOS image, which is made by hand.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+LIB=/usr/local/lib/espotek-qa
+VMS=/var/lib/qa-vms
+NAMES=$(sed -n '/^VMS = {/,/^}/s/^    "\([a-z0-9-]*\)": Vm(.*/\1/p' "$HERE/qa_vm.py")
+
+step() { printf '\n==> %s\n' "$*"; }
+die() { echo "setup: error: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || die "run as root"
+[ -n "$NAMES" ] || die "found no VMs in qa_vm.py"
+grep -q '^flags.* vmx ' /proc/cpuinfo || die "this CPU has no VT-x (the macOS guest needs an Intel one)"
+
+step "Packages"
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q qemu-system-x86 qemu-utils ovmf nftables apparmor cloud-image-utils
+
+step "Users: one per test VM, one for the controller VM, and qactl, which the controller logs in as"
+getent group labrador >/dev/null || groupadd --system labrador
+getent group qavm >/dev/null || groupadd --system qavm
+for name in $NAMES; do
+  id "qavm-$name" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin --gid qavm "qavm-$name"
+  install -d -o root -g qavm -m 750 "$VMS/$name"
+  for d in run build; do install -d -o "qavm-$name" -g qavm -m 700 "$VMS/$name/$d"; done
+done
+id vmqacontroller >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin --user-group vmqacontroller
+install -d -o vmqacontroller -g vmqacontroller -m 700 /var/lib/qa-controller
+id qactl >/dev/null 2>&1 || useradd --system --home-dir /var/lib/qactl --create-home --shell /bin/sh qactl
+
+step "Control script, services and sandboxing"
+install -d -m 755 "$LIB" /etc/espotek-qa
+install -m 755 "$HERE/qa_vm.py" "$HERE/controller-poweroff" "$LIB/"
+install -m 644 "$HERE/qa-vm@.service" "$HERE/qa-controller.service" /etc/systemd/system/
+printf 'nameserver 1.1.1.1\nnameserver 1.0.0.1\n' > /etc/espotek-qa/resolv.conf
+for p in qa-vm qa-controller; do
+  install -m 644 "$HERE/$p.apparmor" "/etc/apparmor.d/$p"
+  apparmor_parser -r "/etc/apparmor.d/$p"
+done
+systemctl daemon-reload
+new=$(mktemp)
+echo 'qactl ALL=(root) NOPASSWD: /usr/local/lib/espotek-qa/qa_vm.py ctl *' > "$new"
+visudo -cqf "$new"
+install -m 440 "$new" /etc/sudoers.d/espotek-qa
+rm -f "$new"
+
+step "The board belongs to group labrador, and no guest gets virtualisation of its own"
+cat > /etc/udev/rules.d/70-labrador-qa.rules <<'RULE'
+# Labrador (application, DFU bootloader, legacy): for the QA test VMs' QEMU
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="ba94|2fe4|a000", MODE="0660", GROUP="labrador"
+RULE
+udevadm control --reload
+udevadm trigger --subsystem-match=usb --attr-match=idVendor=03eb
+echo 'options kvm_intel nested=0' > /etc/modprobe.d/espotek-qa.conf
+
+step "Network fence"
+install -d /etc/nftables.d
+install -m 755 "$HERE/qa-vms.nft" /etc/nftables.d/qa-vms.nft
+grep -qF 'include "/etc/nftables.d/*.nft"' /etc/nftables.conf || echo 'include "/etc/nftables.d/*.nft"' >> /etc/nftables.conf
+nft -f /etc/nftables.d/qa-vms.nft
+systemctl enable nftables
+
+step "Done"
+[ "$(cat /sys/module/kvm_intel/parameters/nested)" = N ] || echo "nested virtualisation goes off with the next reboot"

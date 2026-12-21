@@ -601,6 +601,44 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
+## VMs under QEMU/KVM on Linux (2026-12-21)
+
+### A PNG screendump stopped the board's stream for two seconds (2026-12-21)
+The first Windows 10 run on the KVM host lost 2,040 of the 2,115 USB frames in
+its first capture, and librador had to restart its iso6 transfers.
+
+- QEMU writes a `format=png` screendump in its main thread, which also moves
+  the passed-through board's packets between the host and the guest. A
+  1920x1080 PNG takes it about 2 s, and its isochronous buffers hold 128 ms.
+- 12 s `labrador-cli stream-test`s in the Windows 10 VM, with a screendump
+  every 2 s and without:
+
+  | | delivered | longest pause |
+  |---|---|---|
+  | iso6, no screendumps | 100% | 0.031 s |
+  | iso6, PNG | 28% | 2.17 s |
+  | iso1, no screendumps | 100% | 0.031 s |
+  | iso1, PNG | 25% | 2.06 s |
+  | bulk, PNG | 100% | 0.22 s |
+  | iso6 and iso1, PPM, two rounds | 100% | 0.031 to 0.032 s |
+
+- `qa_vm.py` now asks for a PPM, which QEMU only has to copy, and the
+  controller compresses it (`vmhost.png_from_ppm`).
+
+### A restart is over before sshd is seen to be down (2026-12-21)
+The Windows build waited for sshd to stop answering after `Restart-Computer`,
+and gave up after ten minutes with the guest long since back. QEMU's user
+networking accepts a connection to the forwarded port whether or not the guest
+is there and holds it until the guest answers, and Windows restarts here in
+about 20 s, so each probe outlasted the restart and succeeded. The build now
+compares Windows' boot time before and after.
+
+### Installs that never finished under HVF take minutes under KVM (2026-12-21)
+On the Air, QEMU under macOS's HVF didn't get Windows Setup past its first
+stage in 20 minutes. On the KVM host (4 vCPUs of an i7-6700K, NVMe disk,
+Hyper-V enlightenments) Windows 10 was installed and answering ssh in 7
+minutes and settled in another 25. The Ubuntu image builds in 2 minutes.
+
 ## VMs under VMware Fusion 26H1 (2026-11-25)
 
 - **A soak in a VM is judged in windows it is allowed to have interrupted

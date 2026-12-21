@@ -1,0 +1,49 @@
+# One test VM. Started and stopped only by qa_vm.py, which writes MODE first.
+[Unit]
+Description=Labrador QA test VM %i
+After=nftables.service network-online.target
+Requires=nftables.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=qavm-%i
+Group=qavm
+SupplementaryGroups=kvm labrador
+EnvironmentFile=/run/qa-vm/%i.env
+ExecStartPre=/usr/local/lib/espotek-qa/qa_vm.py prepare %i ${MODE}
+ExecStart=/usr/local/lib/espotek-qa/qa_vm.py launch %i ${MODE}
+AppArmorProfile=qa-vm
+# The USB passthrough has to answer the board every millisecond, so a test VM goes before
+# everything else on the host.
+CPUWeight=1000
+IOWeight=500
+TimeoutStopSec=20
+UMask=0077
+
+ProtectSystem=strict
+ReadWritePaths=/var/lib/qa-vms/%i/run /var/lib/qa-vms/%i/build
+ProtectHome=yes
+PrivateTmp=yes
+# QEMU's user networking sends the guest's DNS to the first server here, and the firewall lets a
+# test VM reach public addresses only.
+BindReadOnlyPaths=/etc/espotek-qa/resolv.conf:/etc/resolv.conf
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+DeviceAllow=char-usb_device rw
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET AF_NETLINK

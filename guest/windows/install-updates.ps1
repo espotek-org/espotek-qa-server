@@ -1,5 +1,5 @@
 # Windows 7 only: installs the update packages (.msu) given as arguments, run over ssh
-# (elevated) by `qa vm build windows7` and windows7-x86 before VMware Tools, with a reboot
+# (elevated) by `qa vm build windows7` and windows7-x86 before the image settles, with a reboot
 # after each. wusa.exe refuses to run from a remote session, so each .msu is unpacked and its
 # Windows6.1-KB*.cab added with DISM, which doesn't. Written for PowerShell 2.0.
 $ErrorActionPreference = 'Stop'

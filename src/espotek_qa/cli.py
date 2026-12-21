@@ -217,10 +217,11 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
         if not (d / src.name).exists():
             log(f"copying {src.name} into {d}")
             shutil.copyfile(src, d / src.name)
-    from .fusion import one_vm
+    from .vmhost import one_vm
 
-    with one_vm():
-        platform(args.platform).build_base(load_config(), force=args.force, resume=args.resume)
+    cfg = load_config()
+    with one_vm(cfg):
+        platform(args.platform).build_base(cfg, force=args.force, resume=args.resume)
     return 0
 
 
@@ -228,21 +229,24 @@ def cmd_vm_shell(args: argparse.Namespace) -> int:
     """Open a fresh session for a platform (board attached) and ssh in; it is discarded on exit."""
     from .platforms.registry import platform
     from .locks import flock
+    from .session import vm_session
 
     cfg = load_config()
     p = platform(args.platform)
     logs = PATHS.home / "work" / f"shell-{p.name}-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    with flock(cfg.board_lock, "board"), p.session(cfg, logs) as sess:
+    with flock(cfg.board_lock, "board"), vm_session(cfg, p, logs) as sess:
         argv = sess.guest.ssh_argv(args.command) if args.command else sess.guest.interactive_argv()
         return subprocess.run(argv).returncode
 
 
 def cmd_platforms(args: argparse.Namespace) -> int:
-    from .platforms.registry import platform
+    from .vmhost import status
 
-    for name in load_config().platforms:
-        if not args.images or platform(name).has_image:
+    cfg = load_config()
+    golden = status(cfg)["golden"] if args.missing else {}
+    for name in cfg.platforms:
+        if name not in golden:
             print(name)
     return 0
 
@@ -320,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_vm_shell)
 
     p = sub.add_parser("platforms", help="print the enabled platforms")
-    p.add_argument("--images", action="store_true", help="only those that run in a golden VM image")
+    p.add_argument("--missing", action="store_true", help="only those the VM host has no golden image for")
     p.set_defaults(fn=cmd_platforms)
 
     p = sub.add_parser("approved", help="whether the owner approved a commit of this repo for the tester "

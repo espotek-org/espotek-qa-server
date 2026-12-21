@@ -1,6 +1,6 @@
 #!/bin/bash
 # Deploys a commit of espotek-org/espotek-qa-server to this tester the way a person
-# would: a clean checkout of that commit, then ./bootstrap.sh --skip-vms from it. Only
+# would: a clean checkout of that commit, then ./bootstrap.sh from it. Only
 # a commit the owner approved is deployed: it must be on GitHub's master, and be what
 # merging a pull request there produced, with the owner as the one who merged it
 # (`qa approved`, src/espotek_qa/approval.py). The check is the deployed app's, never the
@@ -22,7 +22,7 @@
 # prints also goes to logs/deploy.log.
 set -euo pipefail
 
-QA_HOME=/Users/Shared/espotek-qa
+QA_HOME=/srv/espotek-qa
 SRC=$QA_HOME/deploy
 REPO=https://github.com/espotek-org/espotek-qa-server.git
 
@@ -44,8 +44,8 @@ deploy() {
   fi
   git -C "$SRC" checkout --quiet --force --detach "$sha"
   git -C "$SRC" clean --quiet -fdx
-  echo "qa-deploy: running bootstrap.sh --skip-vms at $(git -C "$SRC" log -1 --format='%h %s' "$sha")"
-  "$SRC/bootstrap.sh" --skip-vms
+  echo "qa-deploy: running bootstrap.sh at $(git -C "$SRC" log -1 --format='%h %s' "$sha")"
+  "$SRC/bootstrap.sh"
   echo "qa-deploy: deployed $sha"
 }
 
