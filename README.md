@@ -26,7 +26,8 @@ one small script:
 | **controller** VM | the harness, the queue, the results site, its tunnel and every secret | the internet; on the host, a test VM's ssh and the requests `host/qa_vm.py` takes |
 | **test VMs**, one at a time | Linux, Windows and macOS, with the board passed through; a release is installed and run here and nowhere else | the internet |
 
-Each VM's QEMU runs as a user of its own, under AppArmor and systemd's
+The board is lent to the test VM by a service of its own (`qa-board`), which
+touches no other USB device. Each VM's QEMU runs as a user of its own, under AppArmor and systemd's
 sandboxing, and an nftables rule on that user keeps it off the host, the LAN
 and any VPN. Test VMs boot a throwaway overlay on a golden disk they can't
 write to.

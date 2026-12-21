@@ -1,0 +1,43 @@
+# Lends the Labrador to the test VM that is running (labrador_board.py). Its user is the only one,
+# apart from people in group labrador, that may open the board.
+[Unit]
+Description=Labrador board for the QA test VMs
+
+[Service]
+Type=exec
+User=qaboard
+Group=qavm
+SupplementaryGroups=labrador
+ExecStart=/usr/local/lib/espotek-qa/labrador_board.py
+Restart=always
+RestartSec=1
+RuntimeDirectory=qa-board
+RuntimeDirectoryMode=0750
+UMask=0007
+# The board sends every millisecond.
+Nice=-15
+CPUWeight=2000
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=char-usb_device rw
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

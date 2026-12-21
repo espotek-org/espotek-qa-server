@@ -44,8 +44,8 @@ OVMF_VARS = Path("/usr/share/OVMF/OVMF_VARS_4M.fd")
 # The guest's sshd, on the host's loopback. One port for every VM, because only one runs at a time.
 SSH_PORT = 2240
 LOCK = Path("/run/qa-vm.lock")
-# App firmware, Atmel DFU bootloader, legacy: the board re-enumerates while it is flashed.
-BOARD_IDS = ((0x03EB, 0xBA94), (0x03EB, 0x2FE4), (0x03EB, 0xA000))
+# Where qa-board.service (labrador_board.py) lends the board to the VM that connects.
+BOARD_SOCKET = Path("/run/qa-board/board.sock")
 BUILD_FILES = ("source.img", "cd0.iso", "cd1.iso", "cd2.iso")
 
 # What Windows expects of a hypervisor it runs well under (Hyper-V's enlightenments): without
@@ -142,8 +142,7 @@ def argv(name: str, mode: str) -> list[str]:
         "-qmp", f"unix:{here / 'qmp.sock'},server=on,wait=off",
         "-serial", f"file:{here / 'serial.log'}",
         "-rtc", "base=utc,driftfix=slew" if vm.family == "windows" else "base=utc",
-        # Eight ports of each speed: with the default four the DFU bootloader landed behind QEMU's
-        # emulated hub, where a macOS guest never saw it.
+        # Eight ports of each speed, so that nothing lands behind QEMU's emulated hub.
         "-device", {"xhci": "qemu-xhci,id=usb,p2=8,p3=8", "uhci": "piix3-usb-uhci,id=usb"}[vm.usb],
         "-device", "usb-kbd,bus=usb.0", "-device", "usb-tablet,bus=usb.0",
         "-device", "ich9-ahci,id=sata",
@@ -165,8 +164,8 @@ def argv(name: str, mode: str) -> list[str]:
             args += ["-drive", f"file={cd},if=none,id=cd{i},media=cdrom,readonly=on,format=raw",
                      "-device", f"ide-cd,drive=cd{i},bus=sata.{i},bootindex={i + 2}"]
     else:
-        for vid, pid in BOARD_IDS:
-            args += ["-device", f"usb-host,bus=usb.0,vendorid={vid:#06x},productid={pid:#06x}"]
+        args += ["-chardev", f"socket,id=board,path={BOARD_SOCKET},reconnect-ms=1000",
+                 "-device", "usb-redir,chardev=board,bus=usb.0"]
     return args
 
 

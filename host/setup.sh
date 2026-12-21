@@ -20,9 +20,9 @@ die() { echo "setup: error: $*" >&2; exit 1; }
 grep -q '^flags.* vmx ' /proc/cpuinfo || die "this CPU has no VT-x (the macOS guest needs an Intel one)"
 
 step "Packages"
-DEBIAN_FRONTEND=noninteractive apt-get install -y -q qemu-system-x86 qemu-utils ovmf nftables apparmor cloud-image-utils
+DEBIAN_FRONTEND=noninteractive apt-get install -y -q qemu-system-x86 qemu-utils ovmf nftables apparmor cloud-image-utils libusb-1.0-0 libusbredirhost1t64
 
-step "Users: one per test VM, one for the controller VM, and qactl, which the controller logs in as"
+step "Users: one per test VM, one for the controller VM, one for the board, and qactl, which the controller logs in as"
 getent group labrador >/dev/null || groupadd --system labrador
 getent group qavm >/dev/null || groupadd --system qavm
 for name in $NAMES; do
@@ -32,12 +32,13 @@ for name in $NAMES; do
 done
 id vmqacontroller >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin --user-group vmqacontroller
 install -d -o vmqacontroller -g vmqacontroller -m 700 /var/lib/qa-controller
+id qaboard >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin --gid qavm --groups labrador qaboard
 id qactl >/dev/null 2>&1 || useradd --system --home-dir /var/lib/qactl --create-home --shell /bin/sh qactl
 
 step "Control script, services and sandboxing"
 install -d -m 755 "$LIB" /etc/espotek-qa
-install -m 755 "$HERE/qa_vm.py" "$HERE/controller-poweroff" "$LIB/"
-install -m 644 "$HERE/qa-vm@.service" "$HERE/qa-controller.service" /etc/systemd/system/
+install -m 755 "$HERE/qa_vm.py" "$HERE/labrador_board.py" "$HERE/controller-poweroff" "$LIB/"
+install -m 644 "$HERE/qa-vm@.service" "$HERE/qa-board.service" "$HERE/qa-controller.service" /etc/systemd/system/
 printf 'nameserver 1.1.1.1\nnameserver 1.0.0.1\n' > /etc/espotek-qa/resolv.conf
 for p in qa-vm qa-controller; do
   install -m 644 "$HERE/$p.apparmor" "/etc/apparmor.d/$p"
@@ -52,12 +53,14 @@ rm -f "$new"
 
 step "The board belongs to group labrador, and no guest gets virtualisation of its own"
 cat > /etc/udev/rules.d/70-labrador-qa.rules <<'RULE'
-# Labrador (application, DFU bootloader, legacy): for the QA test VMs' QEMU
+# Labrador (application, DFU bootloader, legacy): for qa-board.service, which lends it to the QA test VMs
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="ba94|2fe4|a000", MODE="0660", GROUP="labrador"
 RULE
 udevadm control --reload
 udevadm trigger --subsystem-match=usb --attr-match=idVendor=03eb
 echo 'options kvm_intel nested=0' > /etc/modprobe.d/espotek-qa.conf
+
+systemctl enable --now qa-board.service
 
 step "Network fence"
 install -d /etc/nftables.d

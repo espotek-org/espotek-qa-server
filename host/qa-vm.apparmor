@@ -10,7 +10,6 @@ profile qa-vm flags=(attach_disconnected,mediate_deleted) {
 
   network inet stream,
   network inet dgram,
-  network netlink raw,
   unix,
   signal (receive),
   signal (send) peer=qa-vm,
@@ -29,13 +28,8 @@ profile qa-vm flags=(attach_disconnected,mediate_deleted) {
   /etc/passwd r,
 
   /dev/kvm rw,
-  /dev/bus/usb/ r,
-  /dev/bus/usb/** rw,
-  /sys/bus/ r,
-  /sys/bus/usb/** r,
-  /sys/class/ r,
+  /run/qa-board/board.sock rw,
   /sys/devices/** r,
-  /run/udev/data/* r,
   @{PROC}/@{pid}/** r,
   owner @{PROC}/@{pid}/task/@{tid}/comm rw,
   /proc/sys/vm/{overcommit_memory,max_map_count} r,

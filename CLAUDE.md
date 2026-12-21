@@ -170,9 +170,8 @@ the next batch of new tests; that must not happen again.
    `windows7`, `windows7-x86`, `windows10`, `windows10-x86`, `windows11` and
    `macos`. Each runs in a fresh
    *session* (`session.py`): the platform's VM on the KVM host, booted on a new
-   overlay of its golden disk with the board passed through. QEMU follows the
-   board by its three USB IDs, so it stays in the VM through the DFU bootloader
-   while firmware is flashed. The VM is powered off afterwards and the next
+   overlay of its golden disk with the board lent to it (`host/labrador_board.py`),
+   which follows the board through its DFU bootloader while firmware is flashed. The VM is powered off afterwards and the next
    session starts from the golden disk again.
 3. In the session the server installs the asset the way a user would and runs
    its own install checks (installer exit code, files, drivers, udev rule and
@@ -342,9 +341,15 @@ labrador repo. The server depends only on this:
 - **QEMU/KVM for every guest** (owner, 2026-12-21), after VMware Fusion on the
   Air (2026-11-24 to 2026-12-21) and QEMU under macOS's HVF before that, where
   Windows was unusably slow. macOS needs QEMU anyway.
-- The board is on `qemu-xhci` in every guest but Windows 7. The controller has
-  eight ports of each speed: with the default four the DFU bootloader landed
-  behind QEMU's emulated hub, where a macOS guest never saw it.
+- **The board reaches a guest through `host/labrador_board.py`** (`qa-board`),
+  as a redirected USB device on `qemu-xhci`. It lends that one device, whichever
+  of its three USB IDs it has at the moment, and the rest of the host's USB
+  stays the host's. Don't go back to QEMU's `usb-host`, or to `usbredirect`:
+  both lose the board's frames while QEMU is busy with anything else
+  (FINDINGS.md). Giving the VM the whole USB controller is ruled out (owner,
+  2026-12-21): the host needs its ports.
+- To use the board on the host itself, be in group `labrador` and make sure no
+  test VM is running.
 - Every VM's display is 1920x1080. At 1280x800 the app's windows don't fit and
   its GUI tests fail.
 - **macOS is a VM too**: Sequoia, booted with OpenCore, its image made by hand

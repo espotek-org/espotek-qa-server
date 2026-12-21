@@ -603,27 +603,47 @@ server waits 120 s for `progress.log` and records "this build doesn't support
 
 ## VMs under QEMU/KVM on Linux (2026-12-21)
 
-### A PNG screendump stopped the board's stream for two seconds (2026-12-21)
-The first Windows 10 run on the KVM host lost 2,040 of the 2,115 USB frames in
-its first capture, and librador had to restart its iso6 transfers.
+### QEMU's own USB passthrough loses the board's frames whenever QEMU is busy (2026-12-21)
+The first runs on the KVM host lost frames in the soaks and in a few short
+captures, differently each time. The app was never at fault: with the host's
+whole USB controller given to the VM (VFIO), so that QEMU took no part, all 625
+tests of linux-deb, linux-appimage, windows10 and windows11 passed (run
+20261221-095527-621ef7d), and 27 of 27 stream tests were whole.
 
-- QEMU writes a `format=png` screendump in its main thread, which also moves
-  the passed-through board's packets between the host and the guest. A
-  1920x1080 PNG takes it about 2 s, and its isochronous buffers hold 128 ms.
-- 12 s `labrador-cli stream-test`s in the Windows 10 VM, with a screendump
-  every 2 s and without:
+What each way of getting the board into a guest did, in 12 to 15 s
+`labrador-cli stream-test`s while the tester did one of the things it does
+during a run (every 2 s):
 
-  | | delivered | longest pause |
-  |---|---|---|
-  | iso6, no screendumps | 100% | 0.031 s |
-  | iso6, PNG | 28% | 2.17 s |
-  | iso1, no screendumps | 100% | 0.031 s |
-  | iso1, PNG | 25% | 2.06 s |
-  | bulk, PNG | 100% | 0.22 s |
-  | iso6 and iso1, PPM, two rounds | 100% | 0.031 to 0.032 s |
+| | bulk | iso6 | iso1 |
+|---|---|---|---|
+| `usb-host`, PNG screendumps | 0.2 s pauses | 72% lost, 2.2 s pauses | 75% lost, 2.1 s pauses |
+| `usb-host`, PPM screendumps | 21 frames lost | whole | whole |
+| `usb-host`, 5 MB copies out of the guest | 35 lost | 230 corrupt | not tried |
+| `usb-redir` with `usbredirect` | whole | 1 of 10 broke | 3 of 5 never came into step |
+| `usb-redir` with `host/labrador_board.py` | whole | whole | whole |
 
-- `qa_vm.py` now asks for a PPM, which QEMU only has to copy, and the
-  controller compresses it (`vmhost.png_from_ppm`).
+- `usb-host` moves everything in QEMU's main thread, which also does the
+  screendumps and the user networking. A PNG screendump compresses there, for
+  about 2 s. For bulk it keeps one transfer at the board at a time (its
+  `pipeline` option isn't implemented), and the board buffers about 2 ms. For
+  isochronous endpoints it hands data on the moment it has some, with no
+  margin, so any lateness slips that endpoint a frame against the others.
+- `usb-redir` queues all the guest's bulk transfers with the kernel and holds
+  60 ms of each isochronous endpoint. But `usbredirect` drops isochronous
+  packets when its output passes a limit that libusbredirhost sets from the
+  stream started *last*. Here that is the 8-byte checksum endpoint, so the
+  limit was 1,440 bytes, under two iso1 packets, and iso1's checksums were what
+  it dropped. A program that owns its output buffer isn't limited.
+- `labrador_board.py` is that program, on Ubuntu's libusbredirhost. It passed
+  23 of 23 streams under the same loads, at under 5% of a core.
+- Giving the VM the whole controller also works, but takes every USB device
+  the host has with it (the owner: "VMs can't get the whole port"), and after a
+  VM was killed the controller enumerated nothing until the host rebooted.
+- Drawing isn't the cause: `glxgears` full screen on llvmpipe in the guest cost
+  no frames on any transport.
+
+Screendumps are PPM (`qa_vm.py`), and the controller compresses them
+(`vmhost.png_from_ppm`).
 
 ### A restart is over before sshd is seen to be down (2026-12-21)
 The Windows build waited for sshd to stop answering after `Restart-Computer`,

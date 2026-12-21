@@ -52,8 +52,7 @@ def test_a_second_vm_is_refused(root, monkeypatch):
 def test_a_session_gets_the_board_and_never_the_golden_disk(root, name):
     args = " ".join(qa_vm.argv(name, "run"))
     assert f"{root / name}/run/disk.qcow2" in args and "golden.qcow2" not in args
-    for product in ("0xba94", "0x2fe4", "0xa000"):
-        assert f"usb-host,bus=usb.0,vendorid=0x03eb,productid={product}" in args
+    assert "path=/run/qa-board/board.sock" in args and "usb-redir,chardev=board" in args
     assert "hostfwd=tcp:127.0.0.1:2240-:22" in args
 
 
@@ -61,7 +60,7 @@ def test_a_build_boots_its_cds_and_leaves_the_board_alone(root):
     (root / "windows10" / "build" / "cd0.iso").touch()
     (root / "windows10" / "build" / "cd1.iso").touch()
     args = " ".join(qa_vm.argv("windows10", "build"))
-    assert "build/cd0.iso" in args and "build/cd1.iso" in args and "usb-host" not in args
+    assert "build/cd0.iso" in args and "build/cd1.iso" in args and "usb-redir" not in args
 
 
 def test_32_bit_guests_boot_from_bios(root):
