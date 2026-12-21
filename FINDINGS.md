@@ -619,7 +619,7 @@ during a run (every 2 s):
 | `usb-host`, PNG screendumps | 0.2 s pauses | 72% lost, 2.2 s pauses | 75% lost, 2.1 s pauses |
 | `usb-host`, PPM screendumps | 21 frames lost | whole | whole |
 | `usb-host`, 5 MB copies out of the guest | 35 lost | 230 corrupt | not tried |
-| `usb-redir` with `usbredirect` | whole | 1 of 10 broke | 3 of 5 never came into step |
+| `usb-redir` with `usbredirect` | whole | 1 of 13 broke | 4 of 6 never came into step |
 | `usb-redir` with `host/labrador_board.py` | whole | whole | whole |
 
 - `usb-host` moves everything in QEMU's main thread, which also does the
@@ -635,7 +635,7 @@ during a run (every 2 s):
   limit was 1,440 bytes, under two iso1 packets, and iso1's checksums were what
   it dropped. A program that owns its output buffer isn't limited.
 - `labrador_board.py` is that program, on Ubuntu's libusbredirhost. It passed
-  23 of 23 streams under the same loads, at under 5% of a core.
+  27 of 27 streams under the same loads, at under 5% of a core.
 - Giving the VM the whole controller also works, but takes every USB device
   the host has with it (the owner: "VMs can't get the whole port"), and after a
   VM was killed the controller enumerated nothing until the host rebooted.
