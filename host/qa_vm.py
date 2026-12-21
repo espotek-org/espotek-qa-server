@@ -33,6 +33,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,6 +47,7 @@ SSH_PORT = 2240
 LOCK = Path("/run/qa-vm.lock")
 # Where qa-board.service (labrador_board.py) lends the board to the VM that connects.
 BOARD_SOCKET = Path("/run/qa-board/board.sock")
+SCREEN_SLICE = 128 << 10  # bytes of the screen read from QEMU at a time
 BUILD_FILES = ("source.img", "cd0.iso", "cd1.iso", "cd2.iso")
 
 # What Windows expects of a hypervisor it runs well under (Hyper-V's enlightenments): without
@@ -137,7 +139,7 @@ def argv(name: str, mode: str) -> list[str]:
         "-netdev", f"user,id=net0,ipv6=off,hostfwd=tcp:127.0.0.1:{SSH_PORT}-:22",
         "-device", f"{vm.nic},netdev=net0,mac=52:54:00:51:41:01",
         # The app's GUI tests need a 1920x1080 screen (at 1280x800 its windows don't fit).
-        "-device", "VGA,vgamem_mb=64,edid=on,xres=1920,yres=1080",
+        "-device", "VGA,id=vga,vgamem_mb=64,edid=on,xres=1920,yres=1080",
         "-display", "none", "-vnc", f"unix:{here / 'vnc.sock'}",
         "-qmp", f"unix:{here / 'qmp.sock'},server=on,wait=off",
         "-serial", f"file:{here / 'serial.log'}",
@@ -266,14 +268,47 @@ def send_file(path: Path) -> None:
         shutil.copyfileobj(f, sys.stdout.buffer)
 
 
+def vga_registers(qmp: Qmp, mmio: int) -> list[int]:
+    """The VGA device's Bochs display registers: id, width, height, bits a pixel, enable, bank,
+    virtual width, virtual height, x offset, y offset."""
+    text = qmp.execute("human-monitor-command", **{"command-line": f"xp /10hx {mmio + 0x500:#x}"})
+    return [int(word, 16) for line in str(text).splitlines() for word in line.split(":")[1].split()]
+
+
 def ctl_screendump(name: str) -> None:
-    """The VM's display on stdout, as a raw PPM image. Never format="png": QEMU compresses in the
-    thread that also serves the USB passthrough, and a 1920x1080 PNG stopped the board's stream
-    for 2 s (FINDINGS.md, 2026-12-21)."""
+    """The VM's display on stdout, as a raw PPM image.
+
+    QEMU's main thread also runs the guest's emulated USB clock, which skips ahead when it is more
+    than 4 ms late and takes the board's streams out of step with each other. Its own screendump
+    holds that thread for 11 ms, or 2 s as a PNG (FINDINGS.md, 2026-12-21). So the frame is read
+    from the VGA device's memory in slices of a fraction of a millisecond. The text modes before a
+    guest's firmware or driver sets a graphics mode have no such frame, and QEMU draws those."""
     here = vm_dir(name) / mode_of(name)
-    ppm = here / "screen.ppm"
-    Qmp(here / "qmp.sock").execute("screendump", filename=str(ppm), format="ppm")
-    send_file(ppm)
+    dump = here / "screen.dump"
+    qmp = Qmp(here / "qmp.sock")
+    vga = next(d for bus in qmp.execute("query-pci") for d in bus["devices"] if d["qdev_id"] == "vga")
+    bars = {r["bar"]: r["address"] for r in vga["regions"]}
+    _, width, height, bpp, enabled, _, virtual_width, _, x, y = vga_registers(qmp, bars[2])
+    if not (enabled & 1 and bpp == 32):
+        qmp.execute("screendump", filename=str(dump), format="ppm")
+        send_file(dump)
+        return
+    stride = virtual_width * 4
+    start, size = bars[0] + y * stride + x * 4, stride * height
+    frame = bytearray()
+    while len(frame) < size:
+        n = min(SCREEN_SLICE, size - len(frame))
+        qmp.execute("pmemsave", val=start + len(frame), size=n, filename=str(dump))
+        with os.fdopen(os.open(dump, os.O_RDONLY | os.O_NOFOLLOW), "rb") as f:
+            piece = f.read(n)
+        if len(piece) != n:
+            raise RuntimeError(f"QEMU saved {len(piece)} bytes of {n}")
+        frame += piece
+        time.sleep(0.001)  # lets the guest's devices run between two slices
+    pixels = b"".join(frame[row * stride:row * stride + width * 4] for row in range(height))
+    rgb = bytearray(width * height * 3)
+    rgb[0::3], rgb[1::3], rgb[2::3] = pixels[2::4], pixels[1::4], pixels[0::4]
+    sys.stdout.buffer.write(b"P6\n%d %d\n255\n" % (width, height) + rgb)
 
 
 def ctl_log(name: str, which: str) -> None:
