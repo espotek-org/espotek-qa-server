@@ -642,8 +642,27 @@ during a run (every 2 s):
 - Drawing isn't the cause: `glxgears` full screen on llvmpipe in the guest cost
   no frames on any transport.
 
-Screendumps are PPM (`qa_vm.py`), and the controller compresses them
-(`vmhost.png_from_ppm`).
+### QEMU's emulated USB clock skips when a screendump holds it up for 4 ms (2026-12-21)
+With the board lent through `labrador_board.py` every soak and firmware flash
+passed on the four VM targets, but iso6 captures still lost most of their
+frames now and then, a minute or more into a session (1 test of windows10, 1 of
+linux-appimage, 6 in a row of linux-deb; run 20261221-105527-621ef7d).
+
+- The emulated xHCI starts each isochronous transfer from a timer in QEMU's
+  main thread. When it finds itself more than four intervals (4 ms) late it
+  starts from the present instead of catching up (`xhci_calc_iso_kick`), and
+  every endpoint does so for itself, which leaves the board's six iso6 streams
+  a frame or two out of step. The time skipped also piles up in usb-redir's
+  queues, which drop 60 ms at a time once they hold 120.
+- A 1920x1080 `screendump` holds that thread for 10.6 ms even as a PPM. Every
+  12 s stream with six of them came 66 frames short, on iso1 and iso6 alike,
+  and none without them did.
+- `qa_vm.py` now reads the frame from the VGA device's memory with `pmemsave`,
+  128 kB at a time (about 0.2 ms of the main thread each), and the controller
+  makes the PNG (`vmhost.png_from_ppm`). Streams with screendumps then come
+  whole.
+- Anything else that is ever asked of QEMU while the board streams has the same
+  4 ms to answer in.
 
 ### A restart is over before sshd is seen to be down (2026-12-21)
 The Windows build waited for sshd to stop answering after `Restart-Computer`,
