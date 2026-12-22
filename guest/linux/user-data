@@ -32,8 +32,9 @@ packages:
   # Every desktop install has GLVND's libOpenGL; AppImages rely on the host for it.
   # (The .deb's own dependencies are checked separately, by the dep-closure check.)
   - libopengl0
-  # AppImages need FUSE 2.
+  # AppImages need FUSE: the library, and fusermount, which every desktop install has (gvfs brings it).
   - {{FUSE2_PACKAGE}}
+  - fuse3
   - usbutils
   - curl
   # The runner snapshots --auto-qa's output with rsync before copying it (runner.pull_output).

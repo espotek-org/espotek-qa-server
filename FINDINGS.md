@@ -699,6 +699,14 @@ the CPU to 36 address bits didn't help. With `lm=off` the registers are at
 0xfc004000 and the same disk boots. The installer had worked because its CD is
 on the SATA controller. `qa_vm.py` gives every 32-bit guest such a CPU.
 
+### The 32-bit AppImage needs a fusermount that VMware's tools used to bring (2026-12-23)
+"No suitable fusermount binary found on the $PATH": the linux-i386 image has
+only the FUSE library. On the old tester open-vm-tools had pulled fuse3 in, as
+gvfs does on a desktop. The Linux images install fuse3 themselves now. With it
+and the 32-bit CPU, linux-deb-i386 passed 155 of 155 and linux-appimage-i386
+150 of 150 (run 20261222-164529-621ef7d), and windows10-x86 160 of 160 (run
+20261222-145804-621ef7d).
+
 ### A restart is over before sshd is seen to be down (2026-12-21)
 The Windows build waited for sshd to stop answering after `Restart-Computer`,
 and gave up after ten minutes with the guest long since back. QEMU's user

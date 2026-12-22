@@ -161,7 +161,13 @@ class DistinctScreens:
 
     def take(self, elapsed: float) -> None:
         tmp = self.dir / "screen.tmp.png"
-        self.vm.screendump(tmp)
+        try:
+            self.vm.screendump(tmp)
+        except RuntimeError:
+            # An installer ends by powering the VM off, which can happen while its screen is read.
+            if not self.vm.wait_exit(20):
+                raise
+            return
         digest = hashlib.sha256(tmp.read_bytes()).hexdigest()
         if digest != self._last:
             tmp.rename(self.dir / f"install-{self.count:04d}-{elapsed:05.0f}s.png")
