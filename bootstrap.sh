@@ -118,6 +118,10 @@ WEB_KEY="$WEB_HOME/queue-key"
 sudo install -o "$WEB_USER" -g "$WEB_USER" -m 400 "$QA_HOME/secrets/queue-key" "$WEB_KEY"
 
 step "systemd services"
+# Ubuntu installs security updates by itself, and needrestart then restarts every service that has an
+# old library open. For these two that would stop the run they started.
+sudo install -d /etc/needrestart/conf.d
+echo '$nrconf{override_rc}->{qr(^espotek-qa-(poll|dispatch))} = 0;' | sudo tee /etc/needrestart/conf.d/espotek-qa.conf >/dev/null
 unit() { sudo tee "/etc/systemd/system/$1" >/dev/null; }
 unit espotek-qa-web.service <<EOF
 [Unit]

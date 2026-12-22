@@ -62,6 +62,13 @@ echo 'options kvm_intel nested=0' > /etc/modprobe.d/espotek-qa.conf
 
 systemctl enable --now qa-board.service
 
+step "Automatic upgrades don't restart the VMs"
+# Ubuntu installs security updates by itself, and needrestart then restarts every service that has an
+# old library open. For these that would end a run and take the results site down with it. A test VM
+# gets the new libraries at its next start, the controller and the board's service at the next reboot.
+install -d /etc/needrestart/conf.d
+echo '$nrconf{override_rc}->{qr(^qa-)} = 0;' > /etc/needrestart/conf.d/espotek-qa.conf
+
 step "Network fence"
 install -d /etc/nftables.d
 install -m 755 "$HERE/qa-vms.nft" /etc/nftables.d/qa-vms.nft

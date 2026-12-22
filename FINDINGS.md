@@ -664,6 +664,31 @@ linux-appimage, 6 in a row of linux-deb; run 20261221-105527-621ef7d).
 - Anything else that is ever asked of QEMU while the board streams has the same
   4 ms to answer in.
 
+### An automatic library upgrade restarted the VMs in the middle of a run (2026-12-22)
+Ubuntu installs security updates by itself, and needrestart then restarts every
+service that still has an old library open. QEMU has about 40 libraries open,
+libc, OpenSSL and glib among them. Reinstalling one of them (`libfdt1`) during
+a run made it run `systemctl restart qa-controller.service
+qa-vm@linux.service`: the run ended as stopped and the results site went with
+it. `host/setup.sh` and `bootstrap.sh` now tell needrestart to leave the VMs,
+the board's service, the poll and the dispatcher alone, and the same upgrade
+during a run changed nothing. A test VM gets the new libraries at its next
+start, the others at the next reboot.
+
+### Released firmware 0x0014 fails its bulk tests on this host (2026-12-22)
+The first full run of the release (d83f41e) with the wired board on this host:
+764 passed, none failed, 10 skipped (the iso tests macOS doesn't run) and 7
+errors, on all five targets (run 20261222-052447-d83f41e). Every error is
+"reading the board's stored calibration failed", and in each log the 0xad
+request was stalled on all three tries while the board streamed over bulk
+(`LIBUSB_ERROR_PIPE`; the test's own message says -1001 because librador then
+counts the board as disconnected). It is the firmware fault of Labrador PR
+#524, whose fix is firmware 0x0015. The old tester's logs have the same stalls
+in 42 targets since 1 December, nearly all of them recovered by the retry. Its
+board was behind a USB hub and this one isn't. Until that firmware is
+released, a release that fails here with only that error has this fault and
+no other.
+
 ### A restart is over before sshd is seen to be down (2026-12-21)
 The Windows build waited for sshd to stop answering after `Restart-Computer`,
 and gave up after ten minutes with the guest long since back. QEMU's user
