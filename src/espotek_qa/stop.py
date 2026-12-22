@@ -1,5 +1,5 @@
 """Stopping a QA run cleanly when the process gets SIGTERM (`qa stop`, the results site's
-stop control through the dispatcher, launchd unloading the poll, a shutdown).
+stop control through the dispatcher, the poll's service being stopped, a shutdown).
 
 An exception raised from a signal handler at an arbitrary point could abort a cleanup
 halfway and leave a VM running or the board in its bootloader, so the handler only sets a

@@ -90,7 +90,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
-    """Test the release if it changed since the last tested one (launchd runs this). A new
+    """Test the release if it changed since the last tested one (a systemd timer runs this). A new
     release goes ahead of the queue: from the moment the poll finds one until its run has
     ended, the poll holds the hold lock, and the dispatcher starts nothing while it is held.
     A queued run that is already going is not interrupted; the release's run starts when it
@@ -132,7 +132,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
 
 
 def cmd_dispatch(args: argparse.Namespace) -> int:
-    """Act on the spool until there is nothing left to do (launchd runs this)."""
+    """Act on the spool until there is nothing left to do (systemd runs this)."""
     from .dispatch import Dispatcher
 
     return Dispatcher(PATHS).run()
@@ -283,7 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the whole request as RunRequest JSON instead of the options above (qa dispatch uses this)")
     p.set_defaults(fn=cmd_run, parser=p)
 
-    p = sub.add_parser("dispatch", help="act on queued, cancel and stop requests (launchd runs this)")
+    p = sub.add_parser("dispatch", help="act on queued, cancel and stop requests (systemd runs this)")
     p.set_defaults(fn=cmd_dispatch)
 
     queue = sub.add_parser("queue", help="the run queue the results site shares").add_subparsers(

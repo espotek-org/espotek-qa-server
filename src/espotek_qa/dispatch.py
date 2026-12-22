@@ -1,6 +1,6 @@
-"""`qa dispatch`: the only process that acts on the spool (spool.py). launchd starts it as
+"""`qa dispatch`: the only process that acts on the spool (spool.py). systemd starts it as
 the admin account whenever the spool directory has a file in it, and at boot, so a queue
-left by a reboot carries on (com.espotek.qa.dispatch, QueueDirectories and RunAtLoad).
+left by a reboot carries on (espotek-qa-dispatch.path and .service).
 
 It loops until there is nothing left to do: it reads and deletes every spool file, keeps
 the queue in state/queue.json and a public view of it in results/queue.json (the results
@@ -343,7 +343,7 @@ class Dispatcher:
             log(f"queue {item['id']}: started by an earlier dispatcher that ended while it ran")
 
     def shutdown(self) -> None:
-        """SIGTERM (the tester shutting down, or launchd unloading the job on a redeploy):
+        """SIGTERM (the tester shutting down, or its service being stopped):
         the running child is asked to stop too, and the queue waits for the next start."""
         if self.child is not None:
             assert self.child_item is not None
