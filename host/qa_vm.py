@@ -66,16 +66,19 @@ class Vm:
     nic: str
     usb: str = "xhci"  # or "uhci": Windows 7 has no driver for xHCI
     firmware: str = "efi"  # or "bios", for 32-bit guests: Ubuntu packages no 32-bit UEFI firmware
+    # A 32-bit guest gets a 32-bit CPU: SeaBIOS puts a 64-bit one's PCI devices above 4 GB, where a
+    # 32-bit Linux can't read their registers and finds no disk (FINDINGS.md, 2026-12-23).
+    long_mode: bool = True
 
 
 VMS = {
     "linux": Vm("linux", 4096, 4, 40, "virtio", "virtio-net-pci"),
-    "linux-i386": Vm("linux", 4096, 4, 40, "virtio", "virtio-net-pci", firmware="bios"),
+    "linux-i386": Vm("linux", 4096, 4, 40, "virtio", "virtio-net-pci", firmware="bios", long_mode=False),
     "windows10": Vm("windows", 4096, 4, 80, "nvme", "e1000e"),
-    "windows10-x86": Vm("windows", 4096, 4, 80, "ide", "e1000e", firmware="bios"),
+    "windows10-x86": Vm("windows", 4096, 4, 80, "ide", "e1000e", firmware="bios", long_mode=False),
     "windows11": Vm("windows", 4096, 4, 80, "nvme", "e1000e"),
     "windows7": Vm("windows", 4096, 4, 80, "ide", "e1000", usb="uhci", firmware="bios"),
-    "windows7-x86": Vm("windows", 4096, 4, 80, "ide", "e1000", usb="uhci", firmware="bios"),
+    "windows7-x86": Vm("windows", 4096, 4, 80, "ide", "e1000", usb="uhci", firmware="bios", long_mode=False),
     # Built by hand from OSX-KVM, not by `qa vm build` (README.md). Beside its golden disk it also has
     # OSX-KVM's firmware (code.fd), opencore.qcow2 and osk (the SMC key string, which isn't ours to
     # publish).
@@ -115,13 +118,14 @@ def prepare(name: str, mode: str) -> None:
 
 def cpu_args(vm: Vm) -> list[str]:
     # vmx=off: no guest needs to run VMs of its own.
+    host = "host,vmx=off" if vm.long_mode else "host,vmx=off,lm=off"
     if vm.family == "windows":
-        return ["-cpu", f"host,vmx=off,{HYPERV}", "-smp", f"{vm.cpus},sockets=1,cores={vm.cpus // 2},threads=2"]
+        return ["-cpu", f"{host},{HYPERV}", "-smp", f"{vm.cpus},sockets=1,cores={vm.cpus // 2},threads=2"]
     if vm.family == "macos":
         return ["-cpu", "Skylake-Client,-hle,-rtm,kvm=on,vendor=GenuineIntel,+invtsc,vmware-cpuid-freq=on,"
                         "+ssse3,+sse4.2,+popcnt,+avx,+aes,+xsave,+xsaveopt,vmx=off,check",
                 "-smp", f"{vm.cpus},sockets=1,cores={vm.cpus // 2},threads=2"]
-    return ["-cpu", "host,vmx=off", "-smp", str(vm.cpus)]
+    return ["-cpu", host, "-smp", str(vm.cpus)]
 
 
 def argv(name: str, mode: str) -> list[str]:

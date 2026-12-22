@@ -689,6 +689,16 @@ board was behind a USB hub and this one isn't. Until that firmware is
 released, a release that fails here with only that error has this fault and
 no other.
 
+### A 32-bit Linux guest finds no disk when its CPU is a 64-bit one (2026-12-23)
+The Debian 12 i386 image installed and then dropped to the initramfs shell with
+"virtio: device uses modern interface but does not have VIRTIO_F_VERSION_1" and
+no root disk. Ubuntu's SeaBIOS had put the virtio devices' registers at 56 GB
+(`query-pci`: 0xe00004000), which it does when the CPU has long mode and the
+guest has memory above 4 GB, and the 32-bit kernel read garbage there. Limiting
+the CPU to 36 address bits didn't help. With `lm=off` the registers are at
+0xfc004000 and the same disk boots. The installer had worked because its CD is
+on the SATA controller. `qa_vm.py` gives every 32-bit guest such a CPU.
+
 ### A restart is over before sshd is seen to be down (2026-12-21)
 The Windows build waited for sshd to stop answering after `Restart-Computer`,
 and gave up after ten minutes with the guest long since back. QEMU's user

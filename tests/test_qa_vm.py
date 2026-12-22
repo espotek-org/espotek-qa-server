@@ -66,3 +66,9 @@ def test_a_build_boots_its_cds_and_leaves_the_board_alone(root):
 def test_32_bit_guests_boot_from_bios(root):
     assert "pflash" not in " ".join(qa_vm.argv("windows10-x86", "run"))
     assert "pflash" in " ".join(qa_vm.argv("windows10", "run"))
+
+
+@pytest.mark.parametrize("name", list(qa_vm.VMS))
+def test_32_bit_guests_get_a_32_bit_cpu(root, name):
+    cpu = qa_vm.argv(name, "run")[qa_vm.argv(name, "run").index("-cpu") + 1]
+    assert ("lm=off" in cpu.split(",")) == name.endswith(("-i386", "-x86"))
