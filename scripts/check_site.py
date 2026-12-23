@@ -5,7 +5,7 @@
 """Crawl the results site from its front page, following every same-site link and image, and
 list every response that isn't 200 or took over 5 s. Exits 1 if any wasn't 200 (slow pages are
 listed but don't fail it: 16 requests at a time slow the MacBook's pages to about 5 s, against
-0.3 s alone). Run it after a deploy:
+0.3 s alone, when it was the tester). Run it after a deploy:
 
     uv run scripts/check_site.py https://qa-results.espotek.com
 

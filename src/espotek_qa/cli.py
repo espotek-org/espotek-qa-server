@@ -90,7 +90,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def cmd_poll(args: argparse.Namespace) -> int:
-    """Test the release if it changed since the last tested one (launchd runs this). A new
+    """Test the release if it changed since the last tested one (a systemd timer runs this). A new
     release goes ahead of the queue: from the moment the poll finds one until its run has
     ended, the poll holds the hold lock, and the dispatcher starts nothing while it is held.
     A queued run that is already going is not interrupted; the release's run starts when it
@@ -132,7 +132,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
 
 
 def cmd_dispatch(args: argparse.Namespace) -> int:
-    """Act on the spool until there is nothing left to do (launchd runs this)."""
+    """Act on the spool until there is nothing left to do (systemd runs this)."""
     from .dispatch import Dispatcher
 
     return Dispatcher(PATHS).run()
@@ -217,10 +217,11 @@ def cmd_vm_build(args: argparse.Namespace) -> int:
         if not (d / src.name).exists():
             log(f"copying {src.name} into {d}")
             shutil.copyfile(src, d / src.name)
-    from .fusion import one_vm
+    from .vmhost import one_vm
 
-    with one_vm():
-        platform(args.platform).build_base(load_config(), force=args.force, resume=args.resume)
+    cfg = load_config()
+    with one_vm(cfg):
+        platform(args.platform).build_base(cfg, force=args.force, resume=args.resume)
     return 0
 
 
@@ -228,21 +229,24 @@ def cmd_vm_shell(args: argparse.Namespace) -> int:
     """Open a fresh session for a platform (board attached) and ssh in; it is discarded on exit."""
     from .platforms.registry import platform
     from .locks import flock
+    from .session import vm_session
 
     cfg = load_config()
     p = platform(args.platform)
     logs = PATHS.home / "work" / f"shell-{p.name}-logs"
     logs.mkdir(parents=True, exist_ok=True)
-    with flock(cfg.board_lock, "board"), p.session(cfg, logs) as sess:
+    with flock(cfg.board_lock, "board"), vm_session(cfg, p, logs) as sess:
         argv = sess.guest.ssh_argv(args.command) if args.command else sess.guest.interactive_argv()
         return subprocess.run(argv).returncode
 
 
 def cmd_platforms(args: argparse.Namespace) -> int:
-    from .platforms.registry import platform
+    from .vmhost import status
 
-    for name in load_config().platforms:
-        if not args.images or platform(name).has_image:
+    cfg = load_config()
+    golden = status(cfg)["golden"] if args.missing else {}
+    for name in cfg.platforms:
+        if name not in golden:
             print(name)
     return 0
 
@@ -279,7 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="the whole request as RunRequest JSON instead of the options above (qa dispatch uses this)")
     p.set_defaults(fn=cmd_run, parser=p)
 
-    p = sub.add_parser("dispatch", help="act on queued, cancel and stop requests (launchd runs this)")
+    p = sub.add_parser("dispatch", help="act on queued, cancel and stop requests (systemd runs this)")
     p.set_defaults(fn=cmd_dispatch)
 
     queue = sub.add_parser("queue", help="the run queue the results site shares").add_subparsers(
@@ -320,7 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_vm_shell)
 
     p = sub.add_parser("platforms", help="print the enabled platforms")
-    p.add_argument("--images", action="store_true", help="only those that run in a golden VM image")
+    p.add_argument("--missing", action="store_true", help="only those the VM host has no golden image for")
     p.set_defaults(fn=cmd_platforms)
 
     p = sub.add_parser("approved", help="whether the owner approved a commit of this repo for the tester "

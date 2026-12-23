@@ -116,7 +116,6 @@ class FakeGuest:
 
 class FakePlatform:
     name = "linux"
-    has_image = True
     command_timeout_s = 1.0
 
     def __init__(self, guest: FakeGuest, events: list, *, on_poll, on_teardown=lambda: None):
@@ -127,7 +126,7 @@ class FakePlatform:
     def session(self, cfg, logs: Path):
         self.events.append("session up")
         try:
-            yield Session(guest=self.guest, alive=lambda: True, screendump=None)
+            yield Session(guest=self.guest, alive=lambda: True, screendump=lambda path: None)
         finally:
             self.events.append("teardown")
             self.on_teardown()
@@ -196,6 +195,7 @@ def make_run(home: Path, events: list, monkeypatch, **platform_hooks) -> runner.
     (app_out / "progress.log").write_text("3/9 hw.wiring.sg2: pass (0.6 s)\n")
     (app_out / "report.json").write_text(json.dumps(schema3(planned(IDS[:3], repeat=3), 3)))
     platform = FakePlatform(FakeGuest(app_out, events), events, **platform_hooks)
+    monkeypatch.setattr(runner, "vm_session", lambda cfg, platform, logs: platform.session(cfg, logs))
     monkeypatch.setattr(runner.Run, "update_board_firmware",
                         lambda self: (events.append("board check"), (True, True, "already current"))[1])
     # the checks of labrador-cli have their own tests (test_cli_checks.py)

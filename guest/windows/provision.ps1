@@ -1,6 +1,6 @@
 # Golden-image provisioning, run over ssh (elevated) by `qa vm build windows`
 # after qa-firstlogon.ps1 has brought sshd up. Files it needs are copied to
-# C:\qa first: qa-job.ps1 (and install-vmtools.ps1, which runs after this).
+# C:\qa first: qa-job.ps1 and mesa\*.dll.
 param([Parameter(Mandatory = $true)][string]$Password)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -35,6 +35,11 @@ New-Item -Path $eng -Force | Out-Null
 New-ItemProperty $eng -Name ScoobeSystemSettingEnabled -PropertyType DWord -Value 0 -Force | Out-Null
 
 # Defender stays on, as on users' machines.
+
+# Mesa's opengl32.dll otherwise picks its Direct3D 12 driver, on which labrador.exe exits with
+# 0x80070057 in a VM without a GPU.
+Write-Output "OpenGL: Mesa draws on the CPU (llvmpipe)"
+[Environment]::SetEnvironmentVariable('GALLIUM_DRIVER', 'llvmpipe', 'Machine')
 
 # schtasks.exe with a task definition, not Register-ScheduledTask: Windows 7 has no
 # ScheduledTasks module. Interactive token: the job runs in the logged-on desktop.

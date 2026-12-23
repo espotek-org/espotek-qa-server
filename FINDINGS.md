@@ -601,6 +601,126 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
+## VMs under QEMU/KVM on Linux (2026-12-21)
+
+### QEMU's own USB passthrough loses the board's frames whenever QEMU is busy (2026-12-21)
+The first runs on the KVM host lost frames in the soaks and in a few short
+captures, differently each time. The app was never at fault: with the host's
+whole USB controller given to the VM (VFIO), so that QEMU took no part, all 625
+tests of linux-deb, linux-appimage, windows10 and windows11 passed (run
+20261221-095527-621ef7d), and 27 of 27 stream tests were whole.
+
+What each way of getting the board into a guest did, in 12 to 15 s
+`labrador-cli stream-test`s while the tester did one of the things it does
+during a run (every 2 s):
+
+| | bulk | iso6 | iso1 |
+|---|---|---|---|
+| `usb-host`, PNG screendumps | 0.2 s pauses | 72% lost, 2.2 s pauses | 75% lost, 2.1 s pauses |
+| `usb-host`, PPM screendumps | 21 frames lost | whole | whole |
+| `usb-host`, 5 MB copies out of the guest | 35 lost | 230 corrupt | not tried |
+| `usb-redir` with `usbredirect` | whole | 1 of 13 broke | 4 of 6 never came into step |
+| `usb-redir` with `host/labrador_board.py` | whole | whole | whole |
+
+- `usb-host` moves everything in QEMU's main thread, which also does the
+  screendumps and the user networking. A PNG screendump compresses there, for
+  about 2 s. For bulk it keeps one transfer at the board at a time (its
+  `pipeline` option isn't implemented), and the board buffers about 2 ms. For
+  isochronous endpoints it hands data on the moment it has some, with no
+  margin, so any lateness slips that endpoint a frame against the others.
+- `usb-redir` queues all the guest's bulk transfers with the kernel and holds
+  60 ms of each isochronous endpoint. But `usbredirect` drops isochronous
+  packets when its output passes a limit that libusbredirhost sets from the
+  stream started *last*. Here that is the 8-byte checksum endpoint, so the
+  limit was 1,440 bytes, under two iso1 packets, and iso1's checksums were what
+  it dropped. A program that owns its output buffer isn't limited.
+- `labrador_board.py` is that program, on Ubuntu's libusbredirhost. It passed
+  27 of 27 streams under the same loads, at under 5% of a core.
+- Giving the VM the whole controller also works, but takes every USB device
+  the host has with it (the owner: "VMs can't get the whole port"), and after a
+  VM was killed the controller enumerated nothing until the host rebooted.
+- Drawing isn't the cause: `glxgears` full screen on llvmpipe in the guest cost
+  no frames on any transport.
+
+### QEMU's emulated USB clock skips when a screendump holds it up for 4 ms (2026-12-21)
+With the board lent through `labrador_board.py` every soak and firmware flash
+passed on the four VM targets, but iso6 captures still lost most of their
+frames now and then, a minute or more into a session (1 test of windows10, 1 of
+linux-appimage, 6 in a row of linux-deb; run 20261221-105527-621ef7d).
+
+- The emulated xHCI starts each isochronous transfer from a timer in QEMU's
+  main thread. When it finds itself more than four intervals (4 ms) late it
+  starts from the present instead of catching up (`xhci_calc_iso_kick`), and
+  every endpoint does so for itself, which leaves the board's six iso6 streams
+  a frame or two out of step. The time skipped also piles up in usb-redir's
+  queues, which drop 60 ms at a time once they hold 120.
+- A 1920x1080 `screendump` holds that thread for 10.6 ms even as a PPM. Every
+  12 s stream with six of them came 66 frames short, on iso1 and iso6 alike,
+  and none without them did.
+- `qa_vm.py` now reads the frame from the VGA device's memory with `pmemsave`,
+  128 kB at a time (about 0.2 ms of the main thread each), and the controller
+  makes the PNG (`vmhost.png_from_ppm`). Streams with screendumps then come
+  whole.
+- Anything else that is ever asked of QEMU while the board streams has the same
+  4 ms to answer in.
+
+### An automatic library upgrade restarted the VMs in the middle of a run (2026-12-22)
+Ubuntu installs security updates by itself, and needrestart then restarts every
+service that still has an old library open. QEMU has about 40 libraries open,
+libc, OpenSSL and glib among them. Reinstalling one of them (`libfdt1`) during
+a run made it run `systemctl restart qa-controller.service
+qa-vm@linux.service`: the run ended as stopped and the results site went with
+it. `host/setup.sh` and `bootstrap.sh` now tell needrestart to leave the VMs,
+the board's service, the poll and the dispatcher alone, and the same upgrade
+during a run changed nothing. A test VM gets the new libraries at its next
+start, the others at the next reboot.
+
+### Released firmware 0x0014 fails its bulk tests on this host (2026-12-22)
+The first full run of the release (d83f41e) with the wired board on this host:
+764 passed, none failed, 10 skipped (the iso tests macOS doesn't run) and 7
+errors, on all five targets (run 20261222-052447-d83f41e). Every error is
+"reading the board's stored calibration failed", and in each log the 0xad
+request was stalled on all three tries while the board streamed over bulk
+(`LIBUSB_ERROR_PIPE`; the test's own message says -1001 because librador then
+counts the board as disconnected). It is the firmware fault of Labrador PR
+#524, whose fix is firmware 0x0015. The old tester's logs have the same stalls
+in 42 targets since 1 December, nearly all of them recovered by the retry. Its
+board was behind a USB hub and this one isn't. Until that firmware is
+released, a release that fails here with only that error has this fault and
+no other.
+
+### A 32-bit Linux guest finds no disk when its CPU is a 64-bit one (2026-12-23)
+The Debian 12 i386 image installed and then dropped to the initramfs shell with
+"virtio: device uses modern interface but does not have VIRTIO_F_VERSION_1" and
+no root disk. Ubuntu's SeaBIOS had put the virtio devices' registers at 56 GB
+(`query-pci`: 0xe00004000), which it does when the CPU has long mode and the
+guest has memory above 4 GB, and the 32-bit kernel read garbage there. Limiting
+the CPU to 36 address bits didn't help. With `lm=off` the registers are at
+0xfc004000 and the same disk boots. The installer had worked because its CD is
+on the SATA controller. `qa_vm.py` gives every 32-bit guest such a CPU.
+
+### The 32-bit AppImage needs a fusermount that VMware's tools used to bring (2026-12-23)
+"No suitable fusermount binary found on the $PATH": the linux-i386 image has
+only the FUSE library. On the old tester open-vm-tools had pulled fuse3 in, as
+gvfs does on a desktop. The Linux images install fuse3 themselves now. With it
+and the 32-bit CPU, linux-deb-i386 passed 155 of 155 and linux-appimage-i386
+150 of 150 (run 20261222-164529-621ef7d), and windows10-x86 160 of 160 (run
+20261222-145804-621ef7d).
+
+### A restart is over before sshd is seen to be down (2026-12-21)
+The Windows build waited for sshd to stop answering after `Restart-Computer`,
+and gave up after ten minutes with the guest long since back. QEMU's user
+networking accepts a connection to the forwarded port whether or not the guest
+is there and holds it until the guest answers, and Windows restarts here in
+about 20 s, so each probe outlasted the restart and succeeded. The build now
+compares Windows' boot time before and after.
+
+### Installs that never finished under HVF take minutes under KVM (2026-12-21)
+On the Air, QEMU under macOS's HVF didn't get Windows Setup past its first
+stage in 20 minutes. On the KVM host (4 vCPUs of an i7-6700K, NVMe disk,
+Hyper-V enlightenments) Windows 10 was installed and answering ssh in 7
+minutes and settled in another 25. The Ubuntu image builds in 2 minutes.
+
 ## VMs under VMware Fusion 26H1 (2026-11-25)
 
 - **A soak in a VM is judged in windows it is allowed to have interrupted

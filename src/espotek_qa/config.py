@@ -1,6 +1,6 @@
 """Host configuration and the on-disk layout of a QA tester.
 
-Everything lives under QA_HOME (/Users/Shared/espotek-qa by default; the
+Everything lives under QA_HOME (/srv/espotek-qa by default, on the controller VM; the
 ESPOTEK_QA_HOME override exists for developing this repo on a machine that is
 not the tester). bootstrap.sh writes config.toml; every key in it is required.
 """
@@ -14,7 +14,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
-QA_HOME = Path(os.environ.get("ESPOTEK_QA_HOME", "/Users/Shared/espotek-qa"))
+QA_HOME = Path(os.environ.get("ESPOTEK_QA_HOME", "/srv/espotek-qa"))
 
 _T0 = time.monotonic()
 
@@ -38,11 +38,17 @@ class Paths:
         return self.home / "ssh" / "id_ed25519"
 
     @property
-    def vms(self) -> Path:
-        return self.home / "vms"
+    def host_key(self) -> Path:
+        """The key the VM host lets run host/qa_vm.py's requests, and nothing else."""
+        return self.home / "ssh" / "host_ed25519"
 
-    def vm_dir(self, platform: str) -> Path:
-        return self.vms / platform
+    @property
+    def host_known_hosts(self) -> Path:
+        return self.home / "ssh" / "host_known_hosts"
+
+    def build_dir(self, platform: str) -> Path:
+        """What building a platform's golden image leaves to look at: screens and logs."""
+        return self.home / "builds" / platform
 
     @property
     def cache(self) -> Path:
@@ -50,11 +56,8 @@ class Paths:
 
     @property
     def results(self) -> Path:
-        """Everything a run records, and what the results site serves. The name ends in
-        .noindex so that Spotlight leaves the directory alone: under a plain name it indexed
-        every file a run wrote (14,424 screenshots by 2026-11-29), at up to 200% of this
-        two-core host's CPU for seconds at a time, and a guest's USB stream lost frames in
-        those seconds (FINDINGS.md)."""
+        """Everything a run records, and what the results site serves. The name is from when the
+        tester was a Mac: .noindex kept Spotlight out of it (FINDINGS.md, 2026-11-29)."""
         return self.home / "results.noindex"
 
     @property
@@ -63,7 +66,7 @@ class Paths:
 
     @property
     def vm_lock(self) -> Path:
-        """Held while a VM exists (run session, image build, shell): RAM for one VM at a time."""
+        """Held while a test VM exists (run session, image build, shell): the host runs one at a time."""
         return self.state / "vm.lock"
 
     @property
@@ -120,16 +123,11 @@ class Config:
     release_repo: str
     release_tag: str
     board_lock: Path
-    usb_ids: list[tuple[int, int]]
     platforms: list[str]
-    vm_memory_mb: int
-    vm_cpus: int
+    host_ssh: str  # user@address of the VM host, as this machine reaches it
+    guest_host: str  # where the host forwards the running test VM's sshd
+    guest_port: int
     windows_password: str
-
-
-def _parse_usb_id(text: str) -> tuple[int, int]:
-    vid, pid = text.split(":")
-    return int(vid, 16), int(pid, 16)
 
 
 def load_config() -> Config:
@@ -139,9 +137,9 @@ def load_config() -> Config:
         release_repo=raw["release"]["repo"],
         release_tag=raw["release"]["tag"],
         board_lock=Path(raw["board"]["lock"]),
-        usb_ids=[_parse_usb_id(u) for u in raw["board"]["usb_ids"]],
         platforms=list(raw["run"]["platforms"]),
-        vm_memory_mb=int(raw["vm"]["memory_mb"]),
-        vm_cpus=int(raw["vm"]["cpus"]),
-        windows_password=raw["vm"]["windows_password"],
+        host_ssh=raw["host"]["ssh"],
+        guest_host=raw["host"]["guest_address"],
+        guest_port=int(raw["host"]["guest_port"]),
+        windows_password=raw["guests"]["windows_password"],
     )

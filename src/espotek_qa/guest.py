@@ -1,4 +1,4 @@
-"""SSH/SCP into a guest: a VM on Fusion's NAT network, or the qamac account on 127.0.0.1."""
+"""SSH/SCP into a guest, through the port the VM host forwards to its sshd."""
 
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def powershell_command(script: str) -> str:
 class Guest:
     name: str
     host: str
-    port: int = 22
+    port: int
     user: str = "qa"
     # Windows guests take PowerShell, which the host starts explicitly (powershell_command):
     # sshd's default shell there is cmd.exe, because with Windows 7's PowerShell 2.0 as the

@@ -1,7 +1,7 @@
 # espotek-qa-server
 
 Automatic release QA for the [EspoTek Labrador](https://espotek.com/labrador)
-Unified App. A spare MacBook with a Labrador board attached (signal generator
+Unified App. A Linux machine with a Labrador board attached (signal generator
 looped back into the scope) watches for new releases of
 [espotek-org/labrador](https://github.com/espotek-org/labrador), installs each
 one the way a user would on Linux (.deb and AppImage), Windows and macOS, runs
@@ -12,44 +12,60 @@ cancel or stop a run.
 
 How it works and why it's built this way: [CLAUDE.md](CLAUDE.md).
 
-## Turning a MacBook into a QA tester
+## Setting up a tester
 
-You need an admin account that can sudo, the Labrador plugged in (SG1 looped
-to CH1, SG2 to CH2), the Cloudflare tunnel's credentials file, and VMware
-Fusion installed (free for any use, but Broadcom's download needs a login, so
-get it in a browser) and opened once from the Dock, which sets up its NAT
-network.
+You need an Intel machine running Ubuntu Server 26.04, with VT-x, 16 GB of RAM
+and about 250 GB of disk, the Labrador plugged straight into it (SG1 looped to
+CH1, SG2 to CH2), and the Cloudflare tunnel's credentials file.
+
+The machine is only a VM host. Nothing of the tester's runs on it but QEMU and
+one small script:
+
+| | what it is | what it can reach |
+| --- | --- | --- |
+| **controller** VM | the harness, the queue, the results site, its tunnel and every secret | the internet; on the host, a test VM's ssh and the requests `host/qa_vm.py` takes |
+| **test VMs**, one at a time | Linux, Windows and macOS, with the board passed through; a release is installed and run here and nowhere else | the internet |
+
+The board is lent to the test VM by a service of its own (`qa-board`), which
+touches no other USB device. Each VM's QEMU runs as a user of its own, under AppArmor and systemd's
+sandboxing, and an nftables rule on that user keeps it off the host, the LAN
+and any VPN. Test VMs boot a throwaway overlay on a golden disk they can't
+write to.
+
+**1. The host** (as root, from a checkout of this repo):
 
 ```sh
-git clone https://github.com/espotek-org/espotek-qa-server.git
-cd espotek-qa-server
+sudo host/setup.sh                             # users, sandboxing, network fence, control script
+sudo host/controller.sh ~/.ssh/authorized_keys # creates the controller VM; those keys may log in to it
+```
+
+Put `/var/lib/qa-vms` on a filesystem of its own (160 GB) first, so that a
+guest that fills its disk can't fill the host's.
+
+**2. The controller** (`ssh -p 2241 qa@127.0.0.1` on the host), from a checkout
+of this repo inside it:
+
+```sh
 ./bootstrap.sh --tunnel-credentials <tunnel-id>.json
 ```
 
-What it does, in order (rerunning it is safe, and `qa-deploy` runs it to deploy a change):
+The first run stops and prints a `host/allow-controller.sh` command to run on
+the host, which lets this controller's key use `qa_vm.py`. Then run it again.
+Rerunning it is always safe, and `qa-deploy` runs it to deploy a change. It
+installs the harness in `/srv/espotek-qa/app`, creates the unprivileged
+account `qaweb` for the site and the tunnel, makes the API key the site's
+controls need (`/srv/espotek-qa/secrets/queue-key`), and installs the systemd
+units. It leaves the ones that start runs off.
 
-1. Turns sleep off and enables restart after power loss.
-2. Installs the Xcode Command Line Tools, then MacPorts (Homebrew no longer
-   installs on Intel Macs), then `cloudflared` and `xorriso` from MacPorts, and checks that
-   VMware Fusion is installed, signed by VMware and set up.
-3. Installs uv (for this server's own Python), copies this checkout to `/Users/Shared/espotek-qa/app`,
-   links `qa` into `/usr/local/bin`, and installs `qa-deploy` there, the one
-   command the QA bot's deploy key may run (it deploys a commit the owner
-   approved by merging its pull request, with this script; CLAUDE.md,
-   "Deploying to the tester").
-4. Creates the SSH key the runner uses for its guests, and `config.toml`.
-5. Creates `qaweb`, an unprivileged account that runs the public-facing
-   pieces: the results site and the Cloudflare tunnel. Makes the API key that
-   the site's controls need, `/Users/Shared/espotek-qa/secrets/queue-key`.
-6. Creates `qamac`, the standard account the macOS target runs in, and makes
-   it the auto-login user (reboot once afterwards). A virtual display stays
-   up in its session, so the macOS target has a screen with the lid closed.
-7. Creates the request spool (`/Users/Shared/espotek-qa/requests`), which
-   only `qaweb` may add files to, and installs four launchd services: the
-   results site, the tunnel, the 15-minute release poll and the dispatcher,
-   which acts on the requests the site and `qa queue` leave in the spool.
-8. Builds the Linux golden VM images. The Windows images need ISOs that
-   Microsoft won't serve to scripts, so see below.
+**3. The golden images**, from the controller: `qa vm build linux` takes two
+minutes. Windows and macOS are below. `qa platforms --missing` lists what is
+still to build.
+
+**4. Turn it on**, once a run by hand (`qa run`) passes:
+
+```sh
+sudo systemctl enable --now espotek-qa-poll.timer espotek-qa-dispatch.path espotek-qa-dispatch.service
+```
 
 ### The Linux images
 
@@ -78,40 +94,50 @@ qa vm build windows10-x86 --iso ~/Downloads/<the Windows 10 x32 .iso>
 qa vm build windows11 --iso ~/Downloads/<the Windows 11 .iso>
 ```
 
-Fusion bundles VMware Tools only for 64-bit Windows 10 and later, and VMware
-Tools 12.5 dropped 32-bit Windows, so before building `windows10-x86` or either
-Windows 7 put 12.4.5's ISO,
-<https://packages.vmware.com/tools/releases/12.4.5/windows/VMware-tools-windows-12.4.5-23787635.iso>,
-in `/Users/Shared/espotek-qa/cache/vmware-tools-12.4.5/`. VMware signs a hash
-of each of its sectors (the `.sha` and `.sig` beside it), and the build checks
-the signature of its installer in the guest.
+The guest scripts are written for Windows 7's PowerShell 2.0, so all the
+Windows guests share them, and sshd's default shell is cmd.exe in every one
+(the host starts PowerShell for each command), since scp hangs with PowerShell
+2.0 in that role. Windows 7 is parked: it lacks drivers the other VMs rely on,
+never passed its stream tests on the previous tester (FINDINGS.md), and its
+images haven't been built on this host.
 
-Windows 7 is built differently, because it lacks drivers the other VMs rely
-on: BIOS instead of UEFI, an IDE disk and an e1000 NIC, and before VMware Tools
-the build installs the servicing stack and SHA-2 code signing updates
-(KB4490628 and KB4474419, from the Microsoft Update Catalog), without which
-Windows 7 can't check SHA-256 signatures. Its USB controller is UHCI, which
-Windows 7 has its own driver for. Neither of Fusion's controllers carries all
-three of the board's USB transports for a Windows 7 guest (on xHCI with
-Intel's Windows 7 driver only bulk works, on UHCI iso6 breaks down and bulk
-loses a few frames a minute; FINDINGS.md), so the Windows 7 targets don't pass
-their stream tests. The guest scripts are
-written for Windows 7's PowerShell 2.0, so all the Windows guests share them,
-and sshd's default shell is cmd.exe in every Windows guest (the host starts
-PowerShell for each command), since scp hangs with PowerShell 2.0 in that role.
-
-The build boots a patched clone of the ISO that skips "Press any key to boot
+The build boots a patched copy of the ISO that skips "Press any key to boot
 from CD or DVD", installs unattended, then provisions OpenSSH, the
-desktop-session job runner and VMware Tools (from Fusion's own bundle, for
-its SVGA 3D display driver and OpenGL), turns automatic updates off, and lets
+desktop-session job runner and Mesa, turns automatic updates off, and lets
 Windows finish its post-install work (Defender's scan, .NET compilation,
-Automatic Maintenance) until it is quiet, which takes about half an hour,
-before the golden snapshot. Windows runs unactivated. Watch it with a VNC viewer on `127.0.0.1:5912` (Linux builds
-are on 5911).
+Automatic Maintenance) until it is quiet, before the disk becomes the golden
+image. Windows runs unactivated. The screens of a build are in
+`/srv/espotek-qa/builds/<platform>`.
 
-Each platform has one Fusion VM in `/Users/Shared/espotek-qa/vms/<platform>`
-with a snapshot called `golden`. Every session reverts to that snapshot before
-it starts and again when it ends, so a test run never changes the image.
+The VMs have no GPU, so the app draws with Mesa's llvmpipe, on the CPU. On
+Windows its `opengl32.dll` goes next to `labrador.exe` after the install.
+
+### The macOS image
+
+Apple has no unattended install, so this one is made by hand, with
+[OSX-KVM](https://github.com/kholia/OSX-KVM), on the host:
+
+1. Install macOS in a VM as OSX-KVM's README says. In it, create an admin
+   account for yourself and a standard account `qamac` that logs in
+   automatically, allow ssh, put `/srv/espotek-qa/ssh/id_ed25519.pub` in
+   qamac's `authorized_keys`, set its shell to `/bin/bash`, turn sleep, the
+   screen saver and automatic updates off, and install the Xcode Command Line
+   Tools (the notarisation check needs `stapler`). Set the display to
+   1920x1080. Leave nothing else in it: every build under test can read it.
+2. Put OSX-KVM's `OVMF_CODE_4M.fd`, `OpenCore.qcow2` and SMC key string in
+   `/var/lib/qa-vms/macos/` as `code.fd`, `opencore.qcow2` and `osk`
+   (`root:qavm`, mode 640). In OpenCore's `config.plist` turn
+   `Misc/Boot/ShowPicker` off and set `Misc/Security/ScanPolicy` to 65795 (APFS
+   on SATA disks only). A default chosen in its boot menu isn't kept, and the
+   menu waits for ever.
+3. As root, `qa_vm.py ctl "build-new macos"`, put the disk (qcow2) and the
+   firmware variables in `build/` as `disk.qcow2` and `vars.fd`, owned by
+   `qavm-macos`, and seal it: `echo '{"platform": "macos", ...}' | qa_vm.py ctl
+   "build-seal macos"`.
+
+To change it later, copy `golden.qcow2` and `golden-vars.fd` back into
+`build/`, `build-start macos`, make the change over ssh, shut it down, and seal
+it again.
 
 ### The Cloudflare tunnel
 
@@ -124,11 +150,11 @@ cloudflared tunnel route dns espotek-qa-results qa-results.espotek.com
 # then pass ~/.cloudflared/<tunnel-id>.json to bootstrap.sh
 ```
 
-To move the tester to another MacBook, copy
-`/Users/qaweb/.cloudflared/<tunnel-id>.json` from the old one and pass it to
-`bootstrap.sh` on the new one. The hostname follows the tunnel.
+To move the tester to another machine, copy
+`/var/lib/qaweb/.cloudflared/<tunnel-id>.json` from the old controller and pass
+it to `bootstrap.sh` on the new one, and stop the tunnel on the old one. The hostname follows the tunnel.
 
-## Day-to-day commands (on the tester)
+## Day-to-day commands (on the controller)
 
 ```sh
 qa run                        # test the current unified-continuous release now
@@ -145,7 +171,7 @@ qa queue list                 # what is queued and running, each item's priority
                               # recent requests
 qa queue cancel <id>          # cancel a queued request (one that has started is stopped)
 qa stop [run_id]              # stop a run cleanly, whoever started it (default: the one in progress)
-qa poll                       # what launchd runs: test the release if it changed
+qa poll                       # what the timer runs: test the release if it changed
 qa vm build linux --force     # rebuild a golden image (linux, linux-i386, windows7, windows7-x86,
                               # windows10, windows10-x86, windows11)
 qa vm shell linux             # fresh throwaway session with the board attached, and a shell in it
@@ -162,7 +188,7 @@ qa run --qa-release qa/<name>
 ```
 
 Downloading Actions artifacts needs a GitHub token, read from
-`/Users/Shared/espotek-qa/secrets/github-token` (mode 600). Give it nothing
+`/srv/espotek-qa/secrets/github-token` (mode 600). Give it nothing
 it doesn't need: a fine-grained token whose resource owner is espotek-org,
 with access to the labrador repository only and the Actions permission set
 to read-only (a classic token would need the full `repo` scope). The tester

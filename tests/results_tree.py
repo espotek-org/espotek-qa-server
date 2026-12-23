@@ -71,7 +71,7 @@ def finished_run(results: Path) -> dict:
     targets = []
 
     w = run / "windows11"
-    for p in ("logs/install.log", "logs/auto-qa.log", "logs/inno-install.log", "logs/serial.log", "logs/vmware.log",
+    for p in ("logs/install.log", "logs/auto-qa.log", "logs/inno-install.log", "logs/serial.log", "logs/qemu.log",
               "auto-qa/progress.log", "auto-qa/plots/hw_trigger_CH1.png", "auto-qa/captures/hw_trigger.csv",
               "auto-qa/screenshots/gui_desktop.png", "vm-screens/0000.png"):
         write(w / p, "x")
@@ -92,7 +92,7 @@ def finished_run(results: Path) -> dict:
         [{"id": "gui.desktop", "path": "auto-qa/screenshots/gui_desktop.png", "caption": "c", "expect": "e"}]))
     targets.append(entry("windows11", "done", "fail"))
 
-    # macOS runs natively: no serial or VMware logs, no VM screens
+    # as the Mac tester recorded it: no serial or QEMU logs, no VM screens
     m = run / "macos"
     for p in ("logs/install.log", "logs/auto-qa.log", "auto-qa/progress.log"):
         write(m / p, "x")

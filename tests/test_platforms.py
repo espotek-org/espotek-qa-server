@@ -1,8 +1,6 @@
 import re
-from pathlib import Path
 
 import pytest
-from espotek_qa.platforms import windows
 from espotek_qa.platforms.windows import (OPENSSH_MSI, WINDOWS_7, WINDOWS_7_X86, WINDOWS_10, WINDOWS_10_X86,
                                           WINDOWS_11, WindowsPlatform, autounattend)
 
@@ -13,37 +11,16 @@ def test_answer_file_is_for_the_guests_architecture(version, arch):
     xml = autounattend(version, "pw")
     assert "{{" not in xml
     assert set(re.findall(r'processorArchitecture="([^"]+)"', xml)) == {arch}
-    # Windows 7 boots from BIOS (an MBR layout, no EFI partition) and names its edition
-    assert ("<Type>EFI</Type>" in xml) == (version.family == "win10")
+    # Windows 7 and the 32-bit guests boot from BIOS (an MBR layout, no EFI partition), and
+    # Windows 7's names its edition
+    assert ("<Type>EFI</Type>" in xml) == version.uefi
+    assert f"<PartitionID>{3 if version.uefi else 2}</PartitionID></InstallTo>" in xml
     assert ("Windows 7 HOMEPREMIUM" in xml) == (version.family == "win7")
-
-
-def test_windows_7_gets_hardware_it_has_drivers_for():
-    spec = WindowsPlatform(WINDOWS_7_X86)._spec(cds=[], usb=True)
-    assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("bios", "ide", "e1000", "uhci")
-    spec = WindowsPlatform(WINDOWS_10)._spec(cds=[], usb=True)
-    assert (spec.firmware, spec.disk_bus, spec.nic, spec.usb_controller) == ("efi", "nvme", "e1000e", "xhci")
-    # 32-bit Windows 10's NVMe driver crashes on Fusion's controller
-    assert WindowsPlatform(WINDOWS_10_X86)._spec(cds=[], usb=True).disk_bus == "ide"
 
 
 def test_each_architecture_gets_its_own_openssh():
     assert OPENSSH_MSI[WINDOWS_10.arch][0] == "OpenSSH-Win64-v10.0.0.0.msi"
     assert OPENSSH_MSI[WINDOWS_10_X86.arch][0] == "OpenSSH-Win32-v10.0.0.0.msi"
-
-
-def test_tools_12_4_5_must_be_put_in_the_cache_by_hand(tmp_path: Path, monkeypatch):
-    from espotek_qa.config import Paths
-
-    monkeypatch.setattr(windows, "PATHS", Paths(tmp_path))
-    with pytest.raises(FileNotFoundError, match="VMware Tools 12.4.5"):
-        windows.vmware_tools_iso(WINDOWS_10_X86)
-    iso = tmp_path / "cache" / "vmware-tools-12.4.5" / "VMware-tools-windows-12.4.5-23787635.iso"
-    iso.parent.mkdir(parents=True)
-    iso.write_bytes(b"x")
-    for version in (WINDOWS_10_X86, WINDOWS_7, WINDOWS_7_X86):
-        assert windows.vmware_tools_iso(version) == iso
-    assert windows.vmware_tools_iso(WINDOWS_10).name == "windows.iso"
 
 
 def test_linux_targets_per_architecture():
@@ -67,10 +44,10 @@ def test_windows_commands_reach_powershell_through_any_default_shell():
 
     from espotek_qa.guest import Guest
 
-    argv = Guest("w", "10.0.0.1", powershell=True).ssh_argv("Get-Content 'C:\\a b\\x' | Select-Object -Last 1")
+    argv = Guest("w", "10.0.0.1", 22, powershell=True).ssh_argv("Get-Content 'C:\\a b\\x' | Select-Object -Last 1")
     words = argv[-1].split()
     assert words[:4] == ["powershell", "-NoProfile", "-NonInteractive", "-InputFormat"] and words[4] == "None"
     assert base64.b64decode(words[-1]).decode("utf-16-le").split("\n", 1)[1] == "Get-Content 'C:\\a b\\x' | Select-Object -Last 1"
     # nothing for cmd.exe to interpret
     assert not set(argv[-1]) & set('"&|<>^%')
-    assert Guest("l", "10.0.0.2").ssh_argv("echo ok")[-1] == "echo ok"
+    assert Guest("l", "10.0.0.2", 22).ssh_argv("echo ok")[-1] == "echo ok"

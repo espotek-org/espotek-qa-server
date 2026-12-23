@@ -1,0 +1,46 @@
+# What a test VM's QEMU may touch, whatever its file permissions say: installed as
+# /etc/apparmor.d/qa-vm by host/setup.sh and set by qa-vm@.service.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile qa-vm flags=(attach_disconnected,mediate_deleted) {
+  include <abstractions/base>
+  include <abstractions/python>
+  include <abstractions/nameservice>
+
+  network inet stream,
+  network inet dgram,
+  unix,
+  signal (receive),
+  signal (send) peer=qa-vm,
+  signal (send) peer=qa-vm//&unconfined,
+  /sys/bus/nd/devices/ r,
+
+  /usr/local/lib/espotek-qa/qa_vm.py r,
+  /usr/bin/python3* mrix,
+  /usr/bin/env rix,
+  /usr/bin/qemu-img mrix,
+  /usr/bin/qemu-system-x86_64 mrix,
+  /usr/lib/x86_64-linux-gnu/qemu/** mr,
+  / r,
+  /usr/share/{qemu,seabios,ovmf,OVMF,ipxe}/** rk,
+  /usr/lib/ipxe/** r,
+  /etc/passwd r,
+
+  /dev/kvm rw,
+  /run/qa-board/board.sock rw,
+  /sys/devices/** r,
+  @{PROC}/@{pid}/** r,
+  owner @{PROC}/@{pid}/task/@{tid}/comm rw,
+  /proc/sys/vm/{overcommit_memory,max_map_count} r,
+  /proc/sys/kernel/cap_last_cap r,
+  /sys/kernel/mm/transparent_hugepage/** r,
+  /sys/module/{kvm,kvm_intel,vhost}/parameters/* r,
+
+  /var/lib/qa-vms/*/ r,
+  /var/lib/qa-vms/*/{golden.qcow2,golden-vars.fd,code.fd,opencore.qcow2,osk} rk,
+  owner /var/lib/qa-vms/*/{run,build}/ r,
+  owner /var/lib/qa-vms/*/{run,build}/** rwk,
+  owner /tmp/** rwk,
+  owner /var/tmp/** rwk,
+}

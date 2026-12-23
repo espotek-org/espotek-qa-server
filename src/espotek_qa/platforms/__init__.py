@@ -1,19 +1,17 @@
 """Guest platforms (one golden VM image each) and test targets (one release
-asset each, installed into its platform's VM reset to the golden snapshot, or into
-the reset qamac account on the host)."""
+asset each, installed into its platform's VM, fresh from the golden image)."""
 
 from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from contextlib import AbstractContextManager
 from typing import Callable, Protocol
 
 from ..checks import Checks
 from ..config import PATHS, Config
 from ..guest import Guest
-from ..session import Session
+from ..vmhost import Vm
 
 
 @dataclass(frozen=True)
@@ -24,15 +22,20 @@ class Installed:
 
 class Platform(Protocol):
     name: str
-    has_image: bool  # True: a golden VM image; False: runs natively on the host
     powershell: bool  # guest commands are PowerShell (Windows), not sh
     boot_timeout_s: float
     command_timeout_s: float  # for quick guest commands
 
     def build_base(self, cfg: Config, *, force: bool, resume: bool = False) -> None: ...
 
-    def session(self, cfg: Config, logs: Path) -> AbstractContextManager[Session]:
-        """A fresh environment for one target (a throwaway VM, or a reset host account)."""
+    def vm(self, cfg: Config) -> Vm: ...
+
+    def guest(self, vm: Vm) -> Guest:
+        """The account in the VM that the tests run in."""
+        ...
+
+    def wait_ready(self, guest: Guest) -> None:
+        """Wait, once sshd answers, for whatever else a session needs (a desktop to draw on)."""
         ...
 
     def stage_dir(self) -> str:
@@ -84,16 +87,16 @@ class Target(Protocol):
         ...
 
 
-def prepare_vm_dir(platform, cfg: Config, *, force: bool) -> Path:
-    """An empty directory for a platform's new golden VM. With force, the old VM is deleted
-    first; it must not be running."""
-    d = PATHS.vm_dir(platform.name)
+def new_build(platform: Platform, cfg: Config, *, force: bool) -> tuple[Vm, Path]:
+    """Start a golden image build: the VM with an empty build directory on the host, and an empty
+    local directory for the build's screens and logs. The image there is now stays in use until
+    the new one is sealed."""
+    vm = platform.vm(cfg)
+    if vm.golden_or_none() is not None and not force:
+        raise FileExistsError(f"{platform.name} has a golden image; pass --force to replace it")
+    vm.build_new()
+    d = PATHS.build_dir(platform.name)
     if d.exists():
-        if not force:
-            raise FileExistsError(f"{d} exists; pass --force to rebuild it")
-        old = platform.vm(cfg)
-        if old.vmx.exists() and old.running():
-            raise RuntimeError(f"{platform.name}: the VM is running; stop it before rebuilding")
         shutil.rmtree(d)
     d.mkdir(parents=True)
-    return d
+    return vm, d

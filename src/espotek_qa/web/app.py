@@ -95,7 +95,7 @@ def create_app(results_dir: Path, spool_dir: Path, api_key: str) -> Flask:
 
     @app.get("/robots.txt")
     def robots():
-        # Public, but served from a slow MacBook: keep crawlers off the screenshots.
+        # Public, but served from a home connection: keep crawlers off the screenshots.
         return Response("User-agent: *\nDisallow: /\n", mimetype="text/plain")
 
     @app.get("/healthz")

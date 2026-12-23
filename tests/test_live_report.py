@@ -18,7 +18,6 @@ INSTALL_CHECKS = 14  # what the Windows target records
 
 class FakePlatform:
     name = "windows11"
-    has_image = True
 
 
 class FakeTarget:

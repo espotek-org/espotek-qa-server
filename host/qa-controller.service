@@ -1,0 +1,56 @@
+# The QA controller: the VM that holds the queue, the results site, its tunnel and the secrets.
+# It starts at boot; the test VMs are its siblings, which it controls through qa_vm.py.
+[Unit]
+Description=Labrador QA controller VM
+After=nftables.service network-online.target
+Wants=network-online.target
+Requires=nftables.service
+
+[Service]
+Type=exec
+User=vmqacontroller
+Group=vmqacontroller
+SupplementaryGroups=kvm
+WorkingDirectory=/var/lib/qa-controller
+ExecStart=/usr/bin/qemu-system-x86_64 -name qa-controller -no-user-config -nodefaults \
+  -machine q35,accel=kvm,vmport=off -cpu host,vmx=off -smp 2 -m 2048 \
+  -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
+  -drive file=/var/lib/qa-controller/disk.qcow2,format=qcow2,if=virtio,discard=unmap \
+  -drive file=/var/lib/qa-controller/seed.img,format=raw,if=virtio,readonly=on \
+  -netdev user,id=n0,ipv6=off,hostfwd=tcp:127.0.0.1:2241-:22 -device virtio-net-pci,netdev=n0 \
+  -display none -serial file:/var/lib/qa-controller/serial.log \
+  -qmp unix:/var/lib/qa-controller/qmp.sock,server=on,wait=off
+# Ask the guest to shut down, and give it the time to.
+ExecStop=/usr/local/lib/espotek-qa/controller-poweroff /var/lib/qa-controller/qmp.sock
+TimeoutStopSec=120
+Restart=on-failure
+RestartSec=10
+UMask=0077
+AppArmorProfile=qa-controller
+
+ProtectSystem=strict
+ReadWritePaths=/var/lib/qa-controller
+ProtectHome=yes
+PrivateTmp=yes
+BindReadOnlyPaths=/etc/espotek-qa/resolv.conf:/etc/resolv.conf
+DevicePolicy=closed
+DeviceAllow=/dev/kvm rw
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target

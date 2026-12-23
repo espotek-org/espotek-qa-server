@@ -1,0 +1,37 @@
+#!/usr/sbin/nft -f
+# The QA VMs' network fence, installed as /etc/nftables.d/qa-vms.nft by host/setup.sh.
+#
+# QEMU's user networking opens a guest's connections itself, as sockets of the VM's own user, so
+# rules on that user and group fence the guest. Everything here may reach the public internet.
+#
+# - Test VMs (group qavm) run unreleased builds. They reach nothing on this host, its LAN or its
+#   tailnet, and not each other. Replies to the controller's ssh are established connections.
+# - The controller (user vmqacontroller) reaches two ports on this host besides: sshd, where its key
+#   can only run qa_vm.py's verbs, and the test VM's own sshd.
+table inet qa_vms
+delete table inet qa_vms
+table inet qa_vms {
+    set local4 {
+        type ipv4_addr; flags interval
+        elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12,
+                     192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 }
+    }
+    chain out {
+        type filter hook output priority 0; policy accept;
+        meta skgid "qavm" jump test_vm
+        meta skuid "vmqacontroller" jump controller
+    }
+    chain test_vm {
+        ct state established,related accept
+        ip daddr @local4 counter reject
+        fib daddr type local counter reject
+        meta nfproto ipv6 counter reject
+    }
+    chain controller {
+        ct state established,related accept
+        ip daddr 127.0.0.1 tcp dport { 22, 2240 } accept
+        ip daddr @local4 counter reject
+        fib daddr type local counter reject
+        meta nfproto ipv6 counter reject
+    }
+}

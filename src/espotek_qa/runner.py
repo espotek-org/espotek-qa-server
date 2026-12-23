@@ -1,5 +1,5 @@
 """One QA run: a release × every enabled target, sequentially. Each target gets
-a fresh session (a throwaway VM, or the reset qamac account), installs the
+a fresh session (a throwaway VM), installs the
 release asset the way a user would, then runs the installed app's own QA:
 
     labrador --auto-qa <out_dir>
@@ -22,12 +22,13 @@ from . import stop
 from .checks import Checks, InstallFailed
 from .cli_checks import CliChecks
 from .config import PATHS, Config, log
-from .platforms import Target, macos
-from .platforms.registry import targets_for
+from .platforms import Target
+from .platforms.linux import update_board_firmware
+from .platforms.registry import platform, targets_for
 from .release import Release, fetch_asset, fetch_qa_release, fetch_release, prune_release_cache
 from .locks import flock
 from .request import RunRequest, Source
-from .session import Session
+from .session import Session, vm_session
 from .stop import RunStopped
 
 # The cap on one run of --auto-qa, multiplied by the request's repeat count.
@@ -44,9 +45,11 @@ SCREEN_EVERY_S = 20
 # The guest's output is pulled while --auto-qa runs (its report.json is rewritten after
 # every test), so a VM that dies mid-run still leaves everything recorded until then.
 PULL_EVERY_S = 30
-# The release's own macOS labrador-cli, run in the qamac account (never the runner's), puts the
-# board on the release's firmware before a run and checks it after every target.
-MAC_DMG = "Labrador-for-macOS.dmg"
+# The release's own labrador-cli, run in a session of the Linux VM (never on the controller, which
+# holds the tester's secrets), puts the board on the release's firmware before a run and checks it
+# after every target.
+BOARD_PLATFORM = "linux"
+BOARD_ASSET = "Labrador-for-Linux-x86_64.AppImage"
 # The board check after every target (board.firmware_after), counted in a target's planned total.
 BOARD_CHECKS = 1
 SUITE_KEYS = ("level", "selection", "repeat", "planned")
@@ -152,11 +155,13 @@ class Run:
         log(f"run {self.id}: {self.summary['result'].upper()}")
 
     def update_board_firmware(self) -> tuple[bool, bool, str]:
-        """Run the release's macOS `labrador-cli update-firmware`, in the qamac account. Returns
+        """Run the release's `labrador-cli update-firmware` in a Linux VM of its own. Returns
         (succeeded, the board was already current, output)."""
-        dmg = fetch_asset(self.release, MAC_DMG)
-        with flock(self.cfg.board_lock, "board"):
-            r = macos.update_board_firmware(dmg)
+        asset = fetch_asset(self.release, BOARD_ASSET)
+        logs = PATHS.home / "work" / "board-firmware"
+        logs.mkdir(parents=True, exist_ok=True)
+        with flock(self.cfg.board_lock, "board"), vm_session(self.cfg, platform(BOARD_PLATFORM), logs) as sess:
+            r = update_board_firmware(sess.guest, asset)
         out = (r.stdout + r.stderr).strip()
         log(f"board firmware: {out.splitlines()[-1] if out else '(no output)'} (exit {r.returncode})")
         return r.returncode == 0, "already current" in out, out
@@ -166,7 +171,7 @@ class Run:
         tdir = self.dir / target.id
         (tdir / "logs").mkdir(parents=True)
         live = LiveReport(self, target)
-        live.update("starting the VM" if target.platform.has_image else "preparing the qamac account")
+        live.update("starting the VM")
         try:
             outcome = self._run_target_in_session(target, live)
         except RunStopped:
@@ -216,7 +221,7 @@ class Run:
         logs = tdir / "logs"
         asset = fetch_asset(self.release, target.asset_name)
         stage = platform.stage_dir()
-        with flock(self.cfg.board_lock, "board", on_wait=stop.check), platform.session(self.cfg, logs) as sess:
+        with flock(self.cfg.board_lock, "board", on_wait=stop.check), vm_session(self.cfg, platform, logs) as sess:
             screens = Screens(tdir / "vm-screens")  # timestamps count from the session being ready
             guest = sess.guest
             output = OutputPull(guest, platform, tdir)
@@ -565,7 +570,7 @@ class Screens:
         d.mkdir(parents=True, exist_ok=True)
 
     def take(self, sess: Session, caption: str) -> None:
-        if sess.screendump is None or not sess.alive():
+        if not sess.alive():
             return
         name = f"{len(self.items):04d}.png"
         sess.screendump(self.dir / name)

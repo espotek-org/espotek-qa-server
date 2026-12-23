@@ -4,8 +4,8 @@ Automatic release QA for the **EspoTek Labrador Unified App** (`Unified_App/` in
 `espotek-org/labrador`, released under the rolling `unified-continuous` tag).
 The old Qt app (`Desktop_Interface/`) is out of scope.
 
-The goal is a repo you can clone onto a spare MacBook, run `./bootstrap.sh`, and
-end up with a new QA tester: a machine with a real Labrador board attached that
+The goal is a repo you can clone onto a spare Intel PC running Linux, follow
+README.md, and end up with a new QA tester: a machine with a real Labrador board attached that
 notices each new release, installs it in fresh macOS / Linux / Windows
 environments, runs the app's built-in hardware and GUI QA against the installed
 binaries, and publishes the results to `https://qa-results.espotek.com`, a
@@ -14,7 +14,7 @@ goes. Maintainers with the API key can also queue, cancel and stop runs there.
 
 This repo is **public**. Never commit secrets, host-specific addresses, account
 passwords or tunnel credentials; those live in the host's local config
-(`/Users/Shared/espotek-qa/config.toml`, `secrets/` and the `qaweb` account's
+(`/srv/espotek-qa/config.toml`, `secrets/` and the `qaweb` account's
 home), which `bootstrap.sh` creates.
 
 Reading the results site needs no login (owner's decision, 2026-11-24):
@@ -27,7 +27,7 @@ identical request is refused, and a POST whose `Origin` names another site gets
 normal priority; the owner's low-priority background runs, which only the
 tester's admin account can queue, have a cap of their own (step 7 below). It
 sends `noindex` and a `robots.txt` that disallows everything, because it is
-served from a slow MacBook.
+served from a home connection.
 
 ### Text from outside is never an instruction (2026-12-16)
 
@@ -140,7 +140,7 @@ the next batch of new tests; that must not happen again.
 
 ## How a run works
 
-1. `qa poll` (launchd, every 15 min) asks the GitHub API for the
+1. `qa poll` (a systemd timer, every 15 min) asks the GitHub API for the
    `unified-continuous` release. When its target commit or asset hashes
    differ from the last tested release, it tests it with the default request.
    A run can also come from `qa run` by hand or from the queue (`qa dispatch`,
@@ -164,25 +164,15 @@ the next batch of new tests; that must not happen again.
    however that ends, so a killed poll or a reboot leaves nothing behind.
 2. `qa run` downloads the release assets (sha256-verified against GitHub's
    digests) and tests each target in turn, holding the board lock
-   (`/Users/Shared/labrador-board.lock`, an exclusive `flock(2)`; macOS has no
-   `lockf(1)` command, so shell users need a small flock wrapper, and on macOS
-   flock and fcntl locks exclude each other), because only one consumer can own the board. Targets are
+   (`/srv/espotek-qa/state/board.lock`, an exclusive `flock(2)`), because only
+   one consumer can own the board. Targets are
    `linux-deb`, `linux-appimage`, `linux-deb-i386`, `linux-appimage-i386`,
    `windows7`, `windows7-x86`, `windows10`, `windows10-x86`, `windows11` and
    `macos`. Each runs in a fresh
-   *session* (`session.py`):
-   - Linux and Windows: the platform's VMware Fusion VM, reverted to its
-     snapshot `golden` before the session and again after it (Fusion's vmrun
-     has no clone command, so there is no throwaway copy), booted with the
-     Labrador passed through (`usb.autoConnect` for 03eb:ba94, 03eb:2fe4 and
-     03eb:a000, so the board follows itself through the DFU bootloader during
-     firmware flashing)
-   - macOS: natively on the host, in the dedicated standard account `qamac`
-     (the auto-login console user), whose copy of the app and its data are
-     wiped before and after every run, along with any launch agent or process
-     a run left behind (`RESET` in `platforms/macos.py`; it leaves
-     bootstrap.sh's two launch agents and the virtual display helper alone, and
-     refuses to start a session if either agent is no longer root's)
+   *session* (`session.py`): the platform's VM on the KVM host, booted on a new
+   overlay of its golden disk with the board lent to it (`host/labrador_board.py`),
+   which follows the board through its DFU bootloader while firmware is flashed. The VM is powered off afterwards and the next
+   session starts from the golden disk again.
 3. In the session the server installs the asset the way a user would and runs
    its own install checks (installer exit code, files, drivers, udev rule and
    permissions, the .deb's dependency closure, codesign/notarization, and
@@ -201,12 +191,10 @@ the next batch of new tests; that must not happen again.
    `app.pid`), so stopping it kills the AppImage's runtime and AppRun with it
    and leaves the wrapper that records the exit code alone.
 4. Before the first target, and again after every target, the release's own
-   macOS `labrador-cli update-firmware` (from the DMG, run in the `qamac`
-   account, never the runner's, which holds the tester's secrets and can
-   sudo) checks the board. A target that leaves the board on other firmware
-   fails `board.firmware_after` and the board is reflashed before the next
-   one: QEMU used to abort halfway through a firmware round trip (see
-   FINDINGS.md), and a stuck board would otherwise fail every later target.
+   `labrador-cli update-firmware` (from the x86_64 AppImage, in a session of the
+   Linux VM of its own, never on the controller, which holds the tester's
+   secrets) checks the board. A target that leaves the board on other firmware
+   fails `board.firmware_after` and the board is reflashed before the next one.
 5. The install checks, the board check and the app's `report.json` are merged into
    `results.noindex/<run-id>/<target>/report.json` (schema 2), which is rewritten
    while the target runs: when it starts, once the session is ready, after the
@@ -243,13 +231,12 @@ the next batch of new tests; that must not happen again.
    (step 7). Its last resort, when such a run is still going 10 minutes after
    that SIGTERM, is SIGKILL to the run's whole process group; the next run
    cleans up after it as after any `qa run` that died: `one_vm()` powers off
-   a VM left running, the macOS session's `RESET` clears the `qamac` account,
-   and `close_abandoned_runs()` closes the run and removes `running.json`.
+   a VM left running,    and `close_abandoned_runs()` closes the run and removes `running.json`.
 7. The site queues, cancels and stops runs (for a client with the API key) without
    ever starting or signalling
    a process itself: as `qaweb` it drops a small JSON file into the spool,
-   `/Users/Shared/espotek-qa/requests/` (`spool.py`), and `qa dispatch`
-   (`dispatch.py`, launchd, admin account) is the only thing that acts on it.
+   `/srv/espotek-qa/requests/` (`spool.py`), and `qa dispatch`
+   (`dispatch.py`, systemd, admin account) is the only thing that acts on it.
    The dispatcher trusts no spool file (no links followed, one-link regular
    files of at most 4096 bytes, exact keys, `RunRequest` checks, origin
    forced to `web`), deletes every file it reads, keeps the queue in
@@ -317,159 +304,69 @@ labrador repo. The server depends only on this:
 
 ## Facts established (2026-11-23)
 
-### The QA host ("air")
-- 2018/2019 Intel MacBook Air: i5-8210Y (2 cores / 4 threads), 8 GB RAM,
-  ~216 GB free, macOS 14.7 Sonoma (its last supported macOS). VT-x and
-  Hypervisor.framework are available (`kern.hv_support=1`).
-- Run **one VM at a time**. The host idles at about 4 GB used, so guests get
-  ≤ 4 GB, and 2 vCPUs (`[vm] cpus`; 4 left nothing for the host and
-  Fusion's own threads on 2 cores). Every session rewrites the .vmx from the
-  config after the revert, so a change applies at the next session.
-- The Labrador is attached (03eb:ba94, full speed). Its signal generator
-  outputs are looped back to the scope inputs (believed SG1→CH1, SG2→CH2; the
-  app's --auto-qa measures and records the real wiring).
-- **Homebrew refuses Intel Macs** ("Homebrew on macOS is only supported on
-  Apple Silicon processors!"), so this project uses **MacPorts** for
-  cloudflared, gh, cmake, ninja, libusb and pkgconfig. MacPorts also works on Apple
-  Silicon, so there is one package manager on every host.
-- The runner works from the admin account that ran `bootstrap.sh`. Public-facing
-  services (results web app, cloudflared) run as a separate unprivileged
-  account, `qaweb`.
-
-- Set by hand on 2026-12-01, not by bootstrap.sh: sshd takes keys only
-  (`/etc/ssh/sshd_config.d/050-espotek-qa-key-only.conf`), the admin
-  account's home is mode 700, so `qamac` and `qaweb` can't read it, and
-  macOS Screen Sharing is off (`launchctl disable
-  system/com.apple.screensharing`; the runner's VM screendumps use Fusion's
-  own VNC on 127.0.0.1, which is separate).
-- Set by hand on 2026-12-08, not by bootstrap.sh: the QA bot's deploy key in
-  the admin account's `~/.ssh/authorized_keys`, with `restrict`, a `from=`
-  that names only the host of the bot's VM, and the forced command
-  `/usr/local/bin/qa-deploy` (see "Deploying to the tester").
-- The macOS target needs an active display. `disablesleep` is set by hand,
-  so the Mac keeps running with the lid closed, but macOS then switches the
-  built-in panel off and has no active display, and the app stalls as soon
-  as its screenshot tour starts (every macOS target from 6 to 8 Dec 2026
-  failed that way; FINDINGS.md). Since 2026-12-08 bootstrap.sh keeps a
-  virtual 1920x1080 display active in `qamac`'s session
-  (`guest/macos/qa-display.m`, CoreGraphics' private `CGVirtualDisplay`,
-  built into `/usr/local/libexec/espotek-qa-display` and started by the
-  root-owned launch agent `com.espotek.qa.display`), so the lid can stay
-  closed. With the lid open there are two displays and the app opens on the
-  built-in one.
-- LAN firewall (bootstrap.sh, since 2026-12-01; owner: "pf sensible"): pf
-  blocks every connection the tester or its VMs would start to a private,
-  link-local, multicast or broadcast address (the home LAN and its router
-  included), apart from DHCP and the runner's own traffic to its VMs, for
-  every account, root included. Connections that come in, their replies and
-  the internet are untouched, and DNS is set by hand to public resolvers, so
-  nothing on the tester needs the LAN. The rules are
-  `/etc/pf.anchors/com.espotek.qa`, loaded into the anchor
-  `com.apple/990.espotek-qa` (Apple's own pf.conf evaluates every anchor
-  under `com.apple/`, so a macOS update that resets `/etc/pf.conf` can't
-  drop them) by the launchd job `com.espotek.qa.pf` at boot. Only root can
-  change pf, so it holds as long as no build runs as root; this Air can't go
-  past Sonoma, so it weakens once Sonoma stops getting security fixes. An
-  experiment that needs to reach a LAN machine from the tester gets
-  "connection refused": reach the tester from that machine instead.
-- The board sits behind a VIA VL820 USB 2.0 hub in a USB-C dock (with a
-  Realtek Ethernet adapter). Full-speed bulk through it delivers exactly half
-  the 1 ms frames (a 60 s soak got 29991 of 60000), which fails the stream
-  and low-frequency tests. Isochronous transfers through the same hub lose no
-  frames; the bulk loss comes from firmware 0x000C skipping any frame that
-  misses its SOF, fixed in espotek-org/labrador PR #470 (100% through the hub).
-  iso6 separately starts with endpoints out of step on most starts, natively
-  and in VMs; librador fix in PR #472 (FINDINGS.md).
-  Plugging the board straight into the Air (a USB-C to micro-USB cable, no
-  hub) is the expected fix on this host; until that's verified, treat
-  macOS stream-integrity failures on this host as suspect.
-- air is a test machine the owner treats as a burner: flashing experimental
-  firmware onto its board is fine, as long as the release firmware goes back
-  before a run. The run's board check only reflashes firmware whose version
-  number differs, so an experiment that keeps the release's version must be
-  flashed back by hand (`labrador-cli update-firmware --force`).
+### The QA host (since 2026-12-21)
+- An iMac17,1's logic board in a PC case: i7-6700K (4 cores / 8 threads), 32 GB
+  RAM, Ubuntu Server 26.04, without its screen. It also hosts VMs that aren't the
+  tester's. It replaced a 2-core, 8 GB MacBook Air, on which everything in
+  FINDINGS.md dated before 2026-12-21 was measured. "air" and "the tester" in
+  older entries mean that machine.
+- The board is plugged straight into it, looped back SG1→CH1 and SG2→CH2.
+- **The host runs nothing of ours but QEMU and `host/qa_vm.py`** (owner:
+  "I want to host other stuff [...] and don't want to risk security breaks").
+  The controller, a small VM, has the harness, the queue, the site, the tunnel
+  and every secret. Test VMs are its siblings, not nested in it: nested KVM
+  costs more here (no APICv), would put the board behind two layers of emulated
+  USB, and widens the host's attack surface. Nested virtualisation is off.
+- **The controller's reach into the host** is one ssh key with a forced
+  command, `qa_vm.py ctl`: start, stop, screenshot, logs, and the steps of a
+  golden image build, on the VMs in its table. No request takes a path or a
+  QEMU option. A new need gets a new verb there, never a wider key.
+- **The fence** (`host/qa-vms.nft`): QEMU's user networking opens a guest's
+  connections as sockets of the VM's own Linux user, so rules on that user
+  fence it. Test VMs reach the public internet and nothing else, not even the
+  host. The controller also reaches two ports on the host's loopback, sshd and
+  the running test VM's sshd.
+- **A session can't change its golden disk**: root owns it, and the VM's user
+  only reads it. Each VM's QEMU runs as its own user under AppArmor
+  (`host/qa-vm.apparmor`) and systemd's sandboxing (`host/qa-vm@.service`).
+- One test VM at a time, 4 vCPUs each. The hardware of each is the table in
+  `host/qa_vm.py`, not the controller's config.
+- air is a test machine the owner treats as a burner, and so is its board:
+  flashing experimental firmware onto it is fine, as long as the release
+  firmware goes back before a run. The run's board check only reflashes
+  firmware whose version number differs, so an experiment that keeps the
+  release's version must be flashed back by hand
+  (`labrador-cli update-firmware --force`).
 
 ### Hypervisor and platform decisions
-- **VMware Fusion replaces QEMU** (owner's decision, 2026-11-24). QEMU, its
-  images and its MacPorts packages were removed from air, and `fusion.py`
-  replaced `qemu.py`. Each platform has one VM in `vms/<platform>` whose
-  disk is reverted to the snapshot `golden` around every session. The guest
-  has a fixed MAC (VMware's static range) and its address is read from the
-  NAT network's DHCP leases (`/var/db/vmware/vmnet-dhcpd-vmnet8.leases`, UTC
-  times); host-side screenshots come from Fusion's own VNC server on
-  127.0.0.1 (5911 linux, 5912 windows10 and windows11; security type None, raw encoding),
-  so neither needs VMware Tools in the guest. Every screendump is a new VNC
-  connection: with a Windows guest Fusion answers only a connection's first
-  request with a whole frame. That set-up can stall the guest's USB
-  passthrough, but only mattered while a golden image was unsettled
-  (FINDINGS.md). Sessions power off hard,
-  since the revert throws the guest's state away. Under QEMU a settled Windows 11 guest
-  kept 2+ cores busy and took 11 to 25 s to answer an ssh `echo`, and the
-  Windows installer never finished in 20 minutes; a Fusion Ubuntu guest
-  idles at about 3% and answers in 0.3 s, with OpenGL 4.3 from VMware's
-  SVGA3D driver and the Labrador passed through on xHCI.
-- Fusion 26H1 (universal) is free for any use but sits behind a Broadcom
-  login or a mirror; the copy on air came from TechSpot and was checked
-  (Developer ID "VMware, Inc. (EG7KH642X6)", notarized, Gatekeeper accepted).
-  Headless setup needs one GUI launch for its first-run state. Gotchas:
-  `vmrun start` hands its stdout to the VM process, so never read it through a
-  pipe; a `.vmx` needs the `pciBridge4..7` pcieRootPort block or the NIC gets
-  no PCIe slot, and slot numbers stick after the first boot (delete the
-  `pciSlotNumber` lines to redo them); a VM gets one USB controller
-  (`VmSpec.usb_controller`), because with UHCI present as well Fusion puts
-  the full-speed board on UHCI; and `usb.autoConnect.device0..2` with the
-  three board IDs follows it through the DFU bootloader.
-- The Linux VM puts the board on UHCI: on Fusion's emulated xHCI the guest's
-  `xhci_hcd` fell out of step with the controller under sustained iso6 and
-  the stream stopped for good (FINDINGS.md). Windows stays on xHCI.
-- **macOS runs natively** in the `qamac` account, not in a VM (the owner
-  allowed this). A macOS guest would need half of the 8 GB, relies on
-  OpenCore under Intel HVF, and would still be capped at Sonoma (the newest
-  macOS this MacBook can install), so it would add risk without adding an OS
-  version. Native runs also exercise the real GPU and USB stack. The cost is
-  that there are no host-side display captures for macOS (the app's own frame
-  dumps still work).
-- `qamac` is the auto-login console user, so the tester stays reachable over
-  Tailscale through a launch agent that opens Tailscale.app in qamac's
-  session (the agent's plist is root's, so that a build running as qamac
-  can't rewrite it). The standalone app doesn't run before login, but its tailnet
-  state is system-wide (`/Library/Tailscale`), so the same node comes up
-  (verified by a reboot on 2026-11-23: back on the tailnet 49 s after boot).
-  Since 2026-12-01 the tester is tagged `tag:qa` in the tailnet policy, whose
-  one grant lets only members' devices start connections: the owner's devices
-  reach the tester, the tester (and any VM on it) can start no connection to
-  any of them, and its node key doesn't expire.
-  Keep a LAN route to the tester when changing anything about login or
-  Tailscale. qamac's shell is bash, like the Linux guest's, because the
-  runner's guest commands are bash.
-- A GUI app started over ssh as qamac draws in qamac's console session:
-  `labrador --auto-qa` from the `qa-suite` branch ran that way with all 36
-  screenshots on 2026-11-23.
+- **QEMU/KVM for every guest** (owner, 2026-12-21), after VMware Fusion on the
+  Air (2026-11-24 to 2026-12-21) and QEMU under macOS's HVF before that, where
+  Windows was unusably slow. macOS needs QEMU anyway.
+- **The board reaches a guest through `host/labrador_board.py`** (`qa-board`),
+  as a redirected USB device on `qemu-xhci`. It lends that one device, whichever
+  of its three USB IDs it has at the moment, and the rest of the host's USB
+  stays the host's. Don't go back to QEMU's `usb-host`, or to `usbredirect`:
+  both lose the board's frames while QEMU is busy with anything else
+  (FINDINGS.md). Giving the VM the whole USB controller is ruled out (owner,
+  2026-12-21): the host needs its ports.
+- To use the board on the host itself, be in group `labrador` and make sure no
+  test VM is running.
+- Every VM's display is 1920x1080. At 1280x800 the app's windows don't fit and
+  its GUI tests fail.
+- **macOS is a VM too**: Sequoia, booted with OpenCore, its image made by hand
+  (README.md). The tests run in its standard account `qamac`, which logs in by
+  itself. Its image must hold nothing worth stealing, since builds run in it.
+- A GUI app started over ssh as qamac draws in qamac's console session.
 - **Windows 10 and Windows 11 are separate targets** (owner's decision,
-  2026-11-27), `windows10` and `windows11`, each with its own golden VM
-  (`vms/windows10`, `vms/windows11`) and ISO cache (`cache/<name>-iso`). They
-  share the guest MAC and VNC port, since only one VM runs at a time.
+  2026-11-27), each with its own golden VM and ISO cache (`cache/<name>-iso`).
 - **The 32-bit and Windows 7 grid cells** (2026-11-28; the owner asked for
   x86 and x64 Windows 7, 10 and 11, and x86, x64 and arm Linux, with every
-  release artifact tested). `windows10-x86` boots like the x64 VMs (Fusion
-  picks 32-bit UEFI firmware for a 32-bit guest OS) but its disk is IDE:
-  32-bit Windows 10's stornvme.sys crashed on Fusion's NVMe controller.
-  `windows7` and `windows7-x86` (retail Home Premium SP1) use BIOS, IDE and
-  e1000, for which Windows 7 has drivers, and get KB4490628 and KB4474419
-  (SHA-2 signing) before VMware Tools. Their USB controller is UHCI, with
-  Windows 7's own driver. **The Windows 7 targets do not pass** (2026-11-29):
-  on UHCI iso1 is clean but iso6, the app's default, breaks down under the
-  app and bulk loses a few frames a minute; on xHCI with Intel's Windows 7
-  driver (tried for a day, then removed) bulk is clean and both isochronous
-  transports lose four frames in five. It is each virtual controller with
-  the driver Windows 7 has for it (FINDINGS.md), so a Windows 7 stream
-  failure is not a release failure. **Windows 7 is parked** (owner,
-  2026-11-29: "If Windows 7 is too hard we can just park it for now"): the
-  two platforms stay built and can be run by hand, they stay out of `[run]
-  platforms`, and nobody spends time on making them pass until the owner
-  takes it up again. Those three need VMware Tools 12.4.5
-  (the last with 32-bit Windows), kept in `cache/vmware-tools-12.4.5`. Every
-  guest script and run-time command works in Windows 7's PowerShell 2.0.
+  release artifact tested). The 32-bit guests boot by BIOS, because Ubuntu
+  packages no 32-bit UEFI firmware. **Windows 7 is parked** (owner, 2026-11-29:
+  "If Windows 7 is too hard we can just park it for now"): it never passed its
+  stream tests on the Air and has no image on this host, it stays out of
+  `[run] platforms`, and nobody spends time on it until the owner takes it up
+  again. Every guest script and run-time command works in its PowerShell 2.0.
   sshd's default shell in every Windows image is cmd.exe, and the host starts
   PowerShell itself for each command (`guest.powershell_command`): with
   PowerShell 2.0 as the default shell, scp hung on Windows 7 (FINDINGS.md).
@@ -484,12 +381,12 @@ labrador repo. The server depends only on this:
   Don't try to work around that refusal. The generic KMS client key in
   `autounattend.xml` only selects the Pro edition. Windows 11's TPM, Secure
   Boot and RAM checks are bypassed.
-- The build boots a clone of the ISO whose UEFI El Torito entry points at
+- Under UEFI the build boots a copy of the ISO whose El Torito entry points at
   `efisys_noprompt.bin` (`noprompt_iso`), because "Press any key to boot from
   CD or DVD" is a race a VM loses. Once Setup has written the Windows Boot
   Manager entry the firmware boots the disk first, and the finished golden VM
   has no CDs at all.
-- The Windows VM uses e1000e and NVMe, both with drivers in Windows itself.
+- The Windows VMs use e1000e and NVMe (IDE when 32-bit), with drivers in Windows itself.
 - Windows GUI work runs inside the auto-logged-on desktop through two
   scheduled tasks (`QA-User`, non-elevated, for `--auto-qa`; `QA-Elevated` for
   the installer), because processes started over ssh have no visible desktop.
@@ -498,13 +395,10 @@ labrador repo. The server depends only on this:
   Below Normal with low I/O and memory priority, and until 2026-12-13 (UTC) the
   app ran at that: Windows results from before then (the December exploration
   campaign among them) are not comparable with later ones (FINDINGS.md).
-  OpenGL comes from VMware Tools' SVGA 3D display driver, which the golden
-  image installs from Fusion's own `isoimages/x86_x64/windows.iso` after
-  checking setup's Authenticode signature (Broadcom); Windows alone has only
-  the Basic Display Adapter, with GL 1.1. Until 2026-11-25 the VM rendered
-  with Mesa's llvmpipe `opengl32.dll` next to `labrador.exe`, which on two
-  host cores starved the app's USB streaming of CPU, and whose D3D12 driver
-  (picked by default, on WARP) made labrador.exe exit with 0x80070057.
+  OpenGL is Mesa's llvmpipe, whose `opengl32.dll` goes next to `labrador.exe`
+  after the install: Windows alone has only the Basic Display Adapter, with GL
+  1.1. `GALLIUM_DRIVER=llvmpipe` is set for the whole machine, because Mesa
+  otherwise picks its D3D12 driver, on which labrador.exe exits with 0x80070057.
 
 ### The Unified App and its releases
 - `unified-continuous` assets: `Labrador-for-macOS.dmg` (signed + notarized,
@@ -521,38 +415,32 @@ labrador repo. The server depends only on this:
   drives the board in-process through librador.
 - As released on 2026-10-22 the app ignores unknown arguments (`src/main.cpp`),
   which is why the server needs the progress.log startup probe.
-- The app needs desktop OpenGL 3.2 (`#version 150`). Both VMs get it from
-  VMware's SVGA 3D adapter: Mesa's vmwgfx driver on Linux, VMware Tools'
-  driver on Windows.
+- The app needs desktop OpenGL 3.2 (`#version 150`). No VM has a GPU, so
+  every one draws on the CPU: Mesa's llvmpipe on Linux and Windows, Apple's
+  software renderer on macOS.
 - USB IDs: 03eb:ba94 app firmware, 03eb:2fe4 Atmel DFU bootloader, 03eb:a000
   legacy. Transports: iso6 (Windows/Linux default), iso1, bulk (macOS default).
 
 ### Services on the tester
-- One VM at a time: runs, image builds and `qa vm shell` all hold
-  `state/vm.lock` (8 GB of RAM, 4 GB per guest).
-- The two jobs that start runs, poll and dispatch, are `ProcessType
-  Interactive` in their plists: a launchd daemon without it runs at a reduced
-  scheduling priority together with everything it starts, and until
-  2026-11-29 that included the VM of every scheduled or queued run (priority
-  20 where a VM started from a shell has 63; FINDINGS.md).
-- `com.espotek.qa.poll` (launchd, admin account, every 15 min): `qa poll`
-- `com.espotek.qa.dispatch` (launchd, admin account): `qa dispatch`, started
-  whenever the spool has a file in it (`QueueDirectories`), at boot so a queue
-  left by a reboot carries on (`RunAtLoad`), and again if it crashes; it logs
-  to `logs/dispatch.log`, and each `qa run` it starts to `logs/queue/<id>.log`.
-  bootstrap.sh also starts it once per deploy (`launchctl kickstart` without
-  `-k`, which leaves a running dispatcher alone), so that a one-time
-  migration of the queue's format is done before the site reads the queue
-- `com.espotek.qa.web` (account `qaweb`): the results site on 127.0.0.1:8890.
-  `qaweb` can read the results directory and add files to the spool (an ACL
-  for that one account, since `qamac` shares its group), and nothing else
-- `com.espotek.qa.tunnel` (account `qaweb`): cloudflared tunnel
+All in the controller, as systemd units that bootstrap.sh writes:
+- One test VM at a time: runs, image builds and `qa vm shell` all hold
+  `state/vm.lock`, and the host refuses to start a second one.
+- `espotek-qa-poll.timer` (admin account `qa`, every 15 min): `qa poll`
+- `espotek-qa-dispatch` (admin account): `qa dispatch`, started whenever the
+  spool has a file in it (the `.path` unit), at boot so a queue left by a reboot
+  carries on, and again if it crashes; each `qa run` it starts logs to
+  `logs/queue/<id>.log`. bootstrap.sh also starts it once per deploy, so that a
+  one-time migration of the queue's format is done before the site reads it
+- `espotek-qa-web` (account `qaweb`): the results site on 127.0.0.1:8890.
+  `qaweb` can read the results directory and add files to the spool (an ACL),
+  and nothing else
+- `espotek-qa-tunnel` (account `qaweb`): cloudflared tunnel
   `espotek-qa-results` → `qa-results.espotek.com`
-- Secrets on the host: `/Users/Shared/espotek-qa/secrets/qamac-password`
-  (mode 600, admin only), `config.toml` (the Windows guest's password),
+- Secrets, all in the controller: `config.toml` (the Windows guests' password),
+  `ssh/host_ed25519` (the key the VM host takes), `ssh/id_ed25519` (the guests'),
   `~qaweb/.cloudflared/<tunnel-id>.json` (tunnel credentials), the results
   site's API key in `secrets/queue-key` (mode 600, made by bootstrap.sh, with a
-  copy only `qaweb` can read in `~qaweb/.config/espotek-qa-queue-key`; delete the
+  copy only `qaweb` can read in its home; delete the
   original and rerun bootstrap.sh to change it, then update every copy), and a
   fine-grained GitHub token in `secrets/github-token` (mode 600) that can only
   read espotek-org/labrador's Actions, which `qa run --qa-release` needs
@@ -695,7 +583,7 @@ labrador repo. The server depends only on this:
 `uv run pytest` covers the results site (public pages and API, robots,
 path safety, the queue, cancel and stop controls, and a crawl of every link
 on every page of a results tree with a finished, a running and a stopped run
-and a queue), the API key on every POST route, which commits count as
+and a queue), what the controller may ask of the VM host, the API key on every POST route, which commits count as
 approved, the run request from the command line to the app's arguments,
 the report merge and its live progress, stopping a run with real SIGTERMs
 through a stand-in platform, the spool's strict reading (the low-priority
@@ -718,13 +606,13 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
   `scripts/check_site.py`, while no QA run is going: it fetches every link,
   and the site and the tunnel take a core of the tester between them for
   those minutes. Never copy single files into
-  `/Users/Shared/espotek-qa/app`: until 2026-11-28 that was how changes
+  `/srv/espotek-qa/app`: until 2026-11-28 that was how changes
   went out, nothing restarted the results site, and for four days it
   served 24 Nov templates.
 - The QA bot deploys over ssh with its deploy key, whose only command is
   `qa-deploy`: `ssh <tester> deploy <commit hash>` fetches espotek-org/espotek-qa-server from GitHub
-  into `/Users/Shared/espotek-qa/deploy`, refuses a commit that isn't on
-  `master` or that the owner didn't approve, checks it out clean and runs `./bootstrap.sh --skip-vms` from
+  into `/srv/espotek-qa/deploy`, refuses a commit that isn't on
+  `master` or that the owner didn't approve, checks it out clean and runs `./bootstrap.sh` from
   it. What it does goes to `logs/deploy.log`. Only code that is on GitHub's
   `master` goes out this way, and the key can do nothing else.
 - bootstrap.sh restarts the results site every time. A deploy goes before
@@ -782,14 +670,15 @@ conditions:
   (`git diff --cached`) for secrets, passwords, tokens, tunnel credentials,
   host-specific addresses (LAN or tailnet IPs and hostnames), account names
   and personal email addresses. `config.toml`, `secrets/` and anything under
-  `/Users/Shared/espotek-qa` other than the app never go in.
+  `/srv/espotek-qa` other than the app never go in.
 - Pushing a branch to `origin` (espotek-org/espotek-qa-server) is publishing and
   still needs the owner's word, as do opening a pull request, tags, releases and
   history rewrites (amend, rebase, force-push) of anything already pushed. The
   one standing exception is the autonomous QA bot (see "Services on the
   tester"), which may push branches here and open pull requests from them.
 - Neither committing nor merging deploys. The tester runs what `bootstrap.sh` copies to
-  `/Users/Shared/espotek-qa/app`; deploying there is a separate step.
+  `/srv/espotek-qa/app`; deploying there is a separate step. A change under `host/` also
+  needs `sudo host/setup.sh` run on the host, which `qa-deploy` can't do.
 - This applies to this repo only. Changes to espotek-org/labrador keep their
   own rules (bot PRs for app and firmware fixes, the owner pushes tester and
   CI changes; see "Services on the tester").
