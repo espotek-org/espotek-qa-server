@@ -305,10 +305,11 @@ labrador repo. The server depends only on this:
 ## Facts established (2026-11-23)
 
 ### The QA host (since 2026-12-21)
-- An iMac17,1's logic board in a PC case: i7-6700K (4 cores / 8 threads), 16 GB
-  RAM, Ubuntu Server 26.04. It replaced a 2-core, 8 GB MacBook Air, on which
-  everything in FINDINGS.md dated before then was measured. "air" and "the
-  tester" in older entries mean that machine.
+- An iMac17,1's logic board in a PC case: i7-6700K (4 cores / 8 threads), 32 GB
+  RAM, Ubuntu Server 26.04, without its screen. It also hosts VMs that aren't the
+  tester's. It replaced a 2-core, 8 GB MacBook Air, on which everything in
+  FINDINGS.md dated before 2026-12-21 was measured. "air" and "the tester" in
+  older entries mean that machine.
 - The board is plugged straight into it, looped back SG1→CH1 and SG2→CH2.
 - **The host runs nothing of ours but QEMU and `host/qa_vm.py`** (owner:
   "I want to host other stuff [...] and don't want to risk security breaks").
