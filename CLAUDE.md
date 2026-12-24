@@ -329,6 +329,12 @@ labrador repo. The server depends only on this:
 - **A session can't change its golden disk**: root owns it, and the VM's user
   only reads it. Each VM's QEMU runs as its own user under AppArmor
   (`host/qa-vm.apparmor`) and systemd's sandboxing (`host/qa-vm@.service`).
+- **Only whoever started a test VM can stop it** (owner, 2026-12-25, after an agent
+  working by hand stopped a queued run's VM): starting one prints a session number,
+  and `stop` needs it. Before working on the test VMs by hand, take the tester's
+  locks in the order `hold`, `run`, `vm` (`state/*.lock`), so that no run starts
+  meanwhile and a run in progress ends first. `host/setup.sh` refuses while a test
+  VM runs. Never go round either with `systemctl stop qa-vm@...`.
 - One test VM at a time, 4 vCPUs each. The hardware of each is the table in
   `host/qa_vm.py`, not the controller's config.
 - air is a test machine the owner treats as a burner, and so is its board:

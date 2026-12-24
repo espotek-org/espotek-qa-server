@@ -39,7 +39,7 @@ def _ssh(cfg: Config, *request: str, stdin=subprocess.DEVNULL, stdout=subprocess
 
 
 def status(cfg: Config) -> dict:
-    """{"running": [VM names], "golden": {VM name: what its golden image was made from}}"""
+    """{"running": {VM name: its session number}, "golden": {VM name: what its golden image was made from}}"""
     return json.loads(_ssh(cfg, "status"))
 
 
@@ -49,9 +49,9 @@ def one_vm(cfg: Config, *, on_wait: Callable[[], None] | None = None) -> Iterato
     A VM still running once the lock is held was left by a process that died without stopping it
     (a killed `qa run` leaves its VM up, holding the board), so it is powered off."""
     with flock(PATHS.vm_lock, "VM", on_wait=on_wait):
-        for name in status(cfg)["running"]:
+        for name, session in status(cfg)["running"].items():
             log(f"powering off {name}, left running by a process that died")
-            _ssh(cfg, "stop", name)
+            _ssh(cfg, "stop", name, session)
         yield
 
 
@@ -59,6 +59,7 @@ class Vm:
     def __init__(self, cfg: Config, name: str):
         self.cfg = cfg
         self.name = name
+        self.session_or_none: str | None = None  # from the host, once start() or build_start() worked
 
     def guest(self, *, user: str = "qa", powershell: bool = False) -> Guest:
         """Its sshd, which the host forwards to the same address and port for every VM."""
@@ -71,15 +72,17 @@ class Vm:
 
     def start(self) -> None:
         log(f"{self.name}: starting")
-        _ssh(self.cfg, "start", self.name)
+        self.session_or_none = _ssh(self.cfg, "start", self.name).decode().strip()
 
     def running(self) -> bool:
         return self.name in status(self.cfg)["running"]
 
     def stop(self) -> None:
         """Power off at once: the session's disk is thrown away whatever the guest was doing."""
+        if self.session_or_none is None:
+            raise RuntimeError(f"{self.name} wasn't started here, so it isn't ours to stop")
         log(f"{self.name}: powering off")
-        _ssh(self.cfg, "stop", self.name)
+        _ssh(self.cfg, "stop", self.name, self.session_or_none)
 
     def wait_exit(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout
@@ -118,7 +121,7 @@ class Vm:
 
     def build_start(self) -> None:
         log(f"{self.name}: starting the build")
-        _ssh(self.cfg, "build-start", self.name)
+        self.session_or_none = _ssh(self.cfg, "build-start", self.name).decode().strip()
 
     def build_seal(self, info: dict) -> None:
         """Make the disk just built the golden image; `info` says what it was made from."""
