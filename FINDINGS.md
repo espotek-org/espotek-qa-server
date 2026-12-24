@@ -664,6 +664,76 @@ linux-appimage, 6 in a row of linux-deb; run 20261221-105527-621ef7d).
 - Anything else that is ever asked of QEMU while the board streams has the same
   4 ms to answer in.
 
+### A slow disk write during a screendump costs a Windows guest two seconds of USB (2026-12-24)
+The release run 20261223-130338-64cea41 failed 15 tests in a row on windows10,
+and 20261224-020547-64cea41 one. The tester makes the stream slip, and
+librador then couldn't get it back, in two different ways.
+
+**The slip is ours.** Windows schedules isochronous transfers by frame number.
+When QEMU's main thread is more than 32 ms late its xHCI takes the number for
+one that is still to come and waits a whole wrap of the counter, 2,048 ms
+(`xhci_calc_iso_kick`). In the app's log that is a jump of about 2,048 in
+`frame stats: dropped=`. Every jump over 300 frames in this host's logs up to
+that day is that size or a multiple of it, in Windows guests only, and the
+three clean repeats of 23 December had none.
+
+- Asking for screendumps provokes it. A 15 s iso6 stream without them was
+  whole; 40 s with 76 of them lost 10,262 frames, five wraps.
+- What holds the thread is mostly the disk. `ctl_screendump` has QEMU write
+  each 128 kB slice to `screen.dump` on the volume the guests' disks are on, and
+  QEMU does that in its main thread. Its state, sampled every half millisecond
+  from the host, over 48 streams with screendumps: all 14 in which it was in
+  disk wait for 32 ms or more had the two-second gap, 4 more had the gap
+  without such a wait (not explained), and 30 had neither. Waits of over
+  100 ms were seen.
+- It comes and goes with what the disk is doing. It was common in the first ten
+  minutes after a guest starts and then stopped. 18 s of flushed 4 MB writes in
+  the guest did not bring it back.
+- Not changed yet: writing the slices to a tmpfs (`/run`) should remove most of
+  it. That is a change to `host/qa_vm.py` and needs `host/setup.sh` run.
+
+**Restarting without coming back was librador's.** After the gap the six
+endpoints can be up to a dozen frames apart in no order, out of reach of both
+its searches, and it restarts its transfers. The restart left the USB endpoints running, and
+usb-redir keeps a packet queue for each one, so the difference survived. A
+recording of every packet shows four restarts in a row beginning with the
+offsets they were meant to clear (-11, -12, -9, 0, -1, 1). A new session
+selects the alt setting again, which empties the queues.
+
+- Fix (bot PR #529): the restart selects the alt setting again too. Restarts
+  that brought the stream back into step, with screendumps throughout: 19 of 45
+  before, 16 of 16 after. The most failures in a row in one stream: 12, and 0.
+- With a screendump about every 2 s, `hw.gain,hw.sweep` three times on
+  windows10: 28 of 87 tests not passed and 141 restarts on the release (run
+  20261224-111438-64cea41), 7 of 87 and 10 restarts with the fix (run
+  20261224-112556-e23590b).
+
+**Never restarting was librador's too.** In run 20261224-115153-e23590b, with
+that fix, 23 tests in a row failed without one restart: `ok=` stood still and
+`unvalidated=` rose by 1,000 a second. The release does it as well (runs
+20261224-011043-64cea41, -014334-, -111438- and -113721-).
+
+- librador keeps up to 1,056 packets for each endpoint. Past that it dropped one
+  from each and marked one to skip on an endpoint with none queued. An endpoint
+  that far behind delivers one a frame like the rest, so every packet it
+  delivered was skipped, no frame was whole again, and only frames that arrive
+  wrong ask for a restart.
+- Withholding 2,048 packets of one endpoint, or of every other one, 5 s into a
+  20 s stream gives the same counters: 3,782 good frames and no restart. With
+  the queue limit asking for a restart (second commit of #529): 17,165 and
+  17,137.
+- That a slip can leave one endpoint behind the others is inferred. The packet
+  recorder never caught it: not in 11 command-line streams of 150 s with about
+  90 slips between them, nor in 34 minutes of the app's own tests.
+
+**Reading a run:**
+
+- A gap still fails the test it lands in, with or without the fix. A windows
+  run with one or two failed stream tests and a jump of about 2,048 in
+  `dropped=` just before them is this, not the build.
+- Run 20261224-113721-64cea41 counts for nothing: another agent traced the
+  host's QEMU during it.
+
 ### An automatic library upgrade restarted the VMs in the middle of a run (2026-12-22)
 Ubuntu installs security updates by itself, and needrestart then restarts every
 service that still has an old library open. QEMU has about 40 libraries open,
