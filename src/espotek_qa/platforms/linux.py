@@ -241,7 +241,7 @@ class LinuxPlatform:
         cmd = " ".join(shlex.quote(a) for a in argv)
         inner = (
             f"cd ~/{STAGE} || exit 1; "
-            f"DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority setsid {cmd} > ~/{STAGE}/auto-qa.log 2>&1 & "
+            f"DISPLAY=:0 XAUTHORITY=$HOME/.Xauthority LP_NUM_THREADS=1 setsid {cmd} > ~/{STAGE}/auto-qa.log 2>&1 & "
             f"echo $! > ~/{STAGE}/app.pid; wait $!; "
             f"echo $? > ~/{STAGE}/exit_code.tmp && mv ~/{STAGE}/exit_code.tmp ~/{STAGE}/exit_code"
         )

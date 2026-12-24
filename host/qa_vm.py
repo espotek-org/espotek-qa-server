@@ -17,6 +17,8 @@ Every VM has a directory /var/lib/qa-vms/<name>:
   build/                                      the VM user's: the disk of a golden image being built
                                               and the CDs it installs from
 
+While it runs, /run/qa-vm-<name> is the VM user's too: memory, for what QEMU's main thread writes.
+
 A session therefore can't change the image the next one starts from, even if the build under test
 broke out of its VM: QEMU itself can't write the golden files.
 
@@ -216,6 +218,13 @@ def start(name: str, mode: str) -> None:
     systemctl("start", unit(name))
 
 
+def scratch(name: str) -> Path:
+    """In memory: QEMU's main thread runs the guest's USB clock, and waited up to 78 ms for the SSD when
+    it wrote here beside other work. A Windows guest loses 2 s of its streams past 32 ms (FINDINGS.md,
+    2026-12-25). systemd makes it with the VM's unit and removes it with it."""
+    return Path(f"/run/qa-vm-{name}")
+
+
 def mode_of(name: str) -> str:
     f = RUNTIME / f"{name}.env"
     if not f.exists():
@@ -288,7 +297,7 @@ def ctl_screendump(name: str) -> None:
     from the VGA device's memory in slices of a fraction of a millisecond. The text modes before a
     guest's firmware or driver sets a graphics mode have no such frame, and QEMU draws those."""
     here = vm_dir(name) / mode_of(name)
-    dump = here / "screen.dump"
+    dump = scratch(name) / "screen.dump"
     qmp = Qmp(here / "qmp.sock")
     vga = next(d for bus in qmp.execute("query-pci") for d in bus["devices"] if d["qdev_id"] == "vga")
     bars = {r["bar"]: r["address"] for r in vga["regions"]}

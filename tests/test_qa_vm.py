@@ -72,3 +72,14 @@ def test_32_bit_guests_boot_from_bios(root):
 def test_32_bit_guests_get_a_32_bit_cpu(root, name):
     cpu = qa_vm.argv(name, "run")[qa_vm.argv(name, "run").index("-cpu") + 1]
     assert ("lm=off" in cpu.split(",")) == name.endswith(("-i386", "-x86"))
+
+
+def test_the_units_make_what_the_script_and_the_sandbox_expect():
+    """The folder in memory is named in three files, and QEMU's threads must not keep its main thread's priority."""
+    host = Path(qa_vm.__file__).parent
+    unit = (host / "qa-vm@.service").read_text().splitlines()
+    assert f"RuntimeDirectory={qa_vm.scratch('%i').name}" in unit
+    assert "owner /run/qa-vm-*/** rwk," in (host / "qa-vm.apparmor").read_text()
+    assert "CPUSchedulingResetOnFork=yes" in unit
+    priority = next(int(line.split("=")[1]) for line in unit if line.startswith("CPUSchedulingPriority="))
+    assert f"CPUSchedulingPriority={priority + 1}" in (host / "qa-board.service").read_text().splitlines()
