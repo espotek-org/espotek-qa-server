@@ -461,9 +461,10 @@ All in the controller, as systemd units that bootstrap.sh writes:
 - **`espotek-qa-bot`** (GitHub account, member of espotek-org, Maintain on
   `espotek-org/labrador` since 2026-11-25, so it can push `qa/**` branches;
   the owner wants every maintainer able to push every branch) opens PRs for
-  app and firmware fixes. Its login lives on the owner's dev Mac, not on air
-  (owner's decision, 2026-12-01: nothing that can push belongs on the machine
-  that runs unreleased builds). There, `gh` acts as the bot with
+  app and firmware fixes. Its login lives on the owner's dev Mac and, since
+  2026-12-25 (owner's decision), on the VM host, outside every VM. No VM that runs
+  unreleased builds may ever reach it (owner, 2026-12-01: nothing that can push
+  belongs on the machine that runs them). On the Mac, `gh` acts as the bot with
   `GH_CONFIG_DIR=~/.config/gh-espotek-qa-bot`, and the labrador repo has the
   remotes `bot` (espotek-org/labrador, for `qa/**` branches) and `bot-fork`
   (espotek-qa-bot/labrador, for PR branches), whose URLs carry the bot's user
