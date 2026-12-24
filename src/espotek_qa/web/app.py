@@ -199,7 +199,8 @@ def create_app(results_dir: Path, spool_dir: Path, api_key: str) -> Flask:
                 + [(c.id, c.request, c.priority) for c in pending if isinstance(c, spool.Queue)])
 
     def status() -> dict:
-        return {"running": running(), "queue": queue_view(),
+        paused = results_dir / "paused.json"  # `qa pause`: {"reason", "since"}
+        return {"running": running(), "queue": queue_view(), "paused": load("paused.json") if paused.exists() else None,
                 "pending": spool.pending_json(spool_dir)}
 
     known_ids: dict[tuple[str, str], list[str]] = {}

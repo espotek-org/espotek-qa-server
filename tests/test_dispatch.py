@@ -20,6 +20,7 @@ from espotek_qa import spool
 from espotek_qa.config import Paths
 from espotek_qa.dispatch import STALE_TMP_S, Dispatcher
 from espotek_qa.locks import flock
+from espotek_qa.pause import pause, resume
 from espotek_qa.request import RunRequest, Source
 
 STANDIN = r'''
@@ -251,6 +252,43 @@ def test_nothing_starts_while_the_hold_lock_is_held(home: Path, capsys):
                      "so nothing starts from the queue until it is let go") == 1
     drive(d, lambda: item(d, "b" * 16)["status"] == "done")
     assert item(d, "a" * 16)["status"] == "done"
+
+
+def test_a_paused_tester_starts_nothing_between_one_command_and_the_next(home: Path):
+    # 25 December 2026: the locks were free for a moment between two runs by hand, and a queued run started
+    paths, d = Paths(home), dispatcher(home)
+    pause(paths, "installing a new host version", settle_s=0.01)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    for _ in range(3):
+        with flock(paths.hold, "hold"), flock(paths.run_lock, "run"):  # one command by hand
+            d.step()
+        d.step()  # nothing holds a lock now
+    assert item(d, "a" * 16)["status"] == "queued" and d.child is None and not d.idle()
+    d = dispatcher(home)  # the tester restarted
+    d.step()
+    assert item(d, "a" * 16)["status"] == "queued"
+    with pytest.raises(RuntimeError, match="installing a new host version"):
+        pause(paths, "somebody else", settle_s=0.01)
+    resume(paths)
+    drive(d, lambda: item(d, "a" * 16)["status"] == "done")
+    with pytest.raises(RuntimeError, match="isn't paused"):
+        resume(paths)
+
+
+def test_a_pause_waits_for_the_run_in_progress(home: Path):
+    d = dispatcher(home, "wait")
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    drive(d, lambda: (home / "state" / "running.json").exists())
+    t = threading.Thread(target=pause, args=(Paths(home), "work"), kwargs={"settle_s": 0.02})
+    t.start()
+    for _ in range(10):
+        d.step()
+        time.sleep(0.02)
+    assert t.is_alive()
+    (home / "go").touch()
+    drive(d, lambda: item(d, "a" * 16)["status"] == "done")
+    t.join(5)
+    assert not t.is_alive()
 
 
 def test_a_poll_that_died_holds_nothing_up(home: Path):

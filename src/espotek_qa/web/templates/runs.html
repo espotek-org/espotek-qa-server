@@ -37,6 +37,7 @@
   </div>
 {% endmacro %}
 <h2 id="queue">Queue</h2>
+{% if status.paused %}<p class="notice bad">Paused for work on the tester since {{ status.paused.since.replace('T', ' ') }}: {{ status.paused.reason }}. Requests can still be sent. They and new releases wait until it ends.</p>{% endif %}
 <p class="hint">In the order they will start: what is running, then the waiting requests, then the owner's low-priority background runs, which start only when nothing else is waiting and are stopped after {{ low_limit_min }} minutes. A new release found by the tester's poll is tested before any of them.</p>
 <div class="panel">
   {% for c in status.pending %}

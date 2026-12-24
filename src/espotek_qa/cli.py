@@ -70,6 +70,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from contextlib import nullcontext
 
     from . import locks, stop
+    from .pause import describe, paused_or_none
     from .runner import run_release
 
     by_hand = args.request_json is None
@@ -80,6 +81,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     stop.install()
     try:
         with locks.flock(PATHS.hold, "hold", on_wait=stop.check) if by_hand else nullcontext():
+            paused = paused_or_none(PATHS)
+            if by_hand and paused is not None and not args.while_paused:
+                raise SystemExit(f"{describe(paused)}. If that is you, add --while-paused.")
             run = run_release(load_config(), request)
     except stop.RunStopped:
         log("stopped on request before the run started; nothing was recorded")
@@ -96,6 +100,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
     A queued run that is already going is not interrupted; the release's run starts when it
     ends."""
     from . import locks, stop
+    from .pause import describe, paused_or_none
     from .release import fetch_release
     from .request import RunRequest, Source
     from .runner import close_abandoned_runs, run_release, write_json
@@ -117,6 +122,10 @@ def cmd_poll(args: argparse.Namespace) -> int:
     # The run fetches the release again once it holds the run lock, so record what it tested.
     try:
         with locks.flock(PATHS.hold, "hold", on_wait=stop.check):
+            paused = paused_or_none(PATHS)
+            if paused is not None:
+                log(f"{describe(paused)}; a poll after `qa resume` tests the release")
+                return 0
             run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
     except stop.RunStopped:
         log("stopped on request before the run started; the next poll tries again")
@@ -128,6 +137,20 @@ def cmd_poll(args: argparse.Namespace) -> int:
     PATHS.state.mkdir(parents=True, exist_ok=True)
     write_json(state_file, {"fingerprint": run.release.fingerprint, "commit": run.release.commit, "run_id": run.id,
                             "result": run.summary["result"]})
+    return 0
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    from .pause import pause
+
+    pause(PATHS, args.reason)
+    return 0
+
+
+def cmd_resume(args: argparse.Namespace) -> int:
+    from .pause import resume
+
+    resume(PATHS)
     return 0
 
 
@@ -152,8 +175,12 @@ def cmd_queue_add(args: argparse.Namespace) -> int:
 
 def cmd_queue_list(args: argparse.Namespace) -> int:
     from . import spool
+    from .pause import describe, paused_or_none
     from .request import RunRequest
 
+    paused = paused_or_none(PATHS)
+    if paused is not None:
+        print(f"PAUSED: {describe(paused)}")
     for entry in spool.pending_json(PATHS.requests):
         print(f"(not read yet) {json.dumps(entry)}")
     if not PATHS.queue_view.exists():  # no dispatcher has run yet
@@ -281,6 +308,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_request_options(p)
     p.add_argument("--request-json", metavar="JSON",
                    help="the whole request as RunRequest JSON instead of the options above (qa dispatch uses this)")
+    p.add_argument("--while-paused", action="store_true", help="run although the tester is paused, by you")
     p.set_defaults(fn=cmd_run, parser=p)
 
     p = sub.add_parser("dispatch", help="act on queued, cancel and stop requests (systemd runs this)")
@@ -306,6 +334,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("stop", help="stop a run cleanly, whoever started it")
     p.add_argument("run_id", nargs="?", help="default: the run in progress")
     p.set_defaults(fn=cmd_stop, parser=p)
+
+    p = sub.add_parser("pause", help="have the tester to yourself: waits for what is running, and nothing starts until "
+                                     "`qa resume`, whatever you run in between")
+    p.add_argument("reason", help="shown on the results site")
+    p.set_defaults(fn=cmd_pause)
+    p = sub.add_parser("resume", help="end a pause: the queue and the poll carry on")
+    p.set_defaults(fn=cmd_resume)
 
     p = sub.add_parser("poll", help="test the release if it changed since the last run")
     p.set_defaults(fn=cmd_poll)

@@ -331,10 +331,15 @@ labrador repo. The server depends only on this:
   (`host/qa-vm.apparmor`) and systemd's sandboxing (`host/qa-vm@.service`).
 - **Only whoever started a test VM can stop it** (owner, 2026-12-25, after an agent
   working by hand stopped a queued run's VM): starting one prints a session number,
-  and `stop` needs it. Before working on the test VMs by hand, take the tester's
-  locks in the order `hold`, `run`, `vm` (`state/*.lock`), so that no run starts
-  meanwhile and a run in progress ends first. `host/setup.sh` refuses while a test
-  VM runs. Never go round either with `systemctl stop qa-vm@...`.
+  and `stop` needs it. `host/setup.sh` refuses while a test VM runs. Never go round either with
+  `systemctl stop qa-vm@...`.
+- **Work on the tester by hand goes between `qa pause "<why>"` and `qa resume`**, on
+  the controller. The pause waits for what is running, then nothing starts from the
+  queue or for a new release until it is lifted, across commands and reboots; your
+  own runs need `qa run --while-paused`. Don't hold the lock files from a shell
+  instead: a queued run started in the moment between two commands (2026-12-25).
+  A change to both the host and the controller always needs a pause: `qa pause`,
+  `sudo host/setup.sh`, `qa-deploy`, `qa resume`.
 - One test VM at a time, 4 vCPUs each. The hardware of each is the table in
   `host/qa_vm.py`, not the controller's config.
 - air is a test machine the owner treats as a burner, and so is its board:

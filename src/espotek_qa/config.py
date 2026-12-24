@@ -105,6 +105,13 @@ class Paths:
         return self.results / "queue.json"
 
     @property
+    def paused(self) -> Path:
+        """{"reason", "since"} while somebody works on the tester by hand (`qa pause`). Unlike a
+        lock it stays between their commands and across a reboot, until `qa resume`. It is in the
+        results directory so that the site can say why nothing starts."""
+        return self.results / "paused.json"
+
+    @property
     def dispatch_lock(self) -> Path:
         """One dispatcher at a time."""
         return self.state / "dispatch.lock"
