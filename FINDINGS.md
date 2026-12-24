@@ -664,6 +664,46 @@ linux-appimage, 6 in a row of linux-deb; run 20261221-105527-621ef7d).
 - Anything else that is ever asked of QEMU while the board streams has the same
   4 ms to answer in.
 
+### QA beside builds: it needs QEMU's main thread on time, not a GPU (2026-12-25)
+The host also builds other projects. Beside those builds Windows and Linux runs
+lost USB data, whether the builds had low priority or the QA VM had cores of its
+own (7 failures and 2 errors with four threads to itself).
+
+What cured it (`host/qa_vm.py`, `host/qa-vm@.service`, `host/qa-board.service`):
+
+- `screen.dump` on a tmpfs, because QEMU's main thread, which runs the guest's USB
+  clock, waited up to 78 ms for the disk while it wrote there.
+- Real-time priority for that thread and for the board's helper. systemd's
+  `CPUSchedulingResetOnFork` keeps it from the threads QEMU starts, so the guest's
+  CPUs run as before.
+- Less load inside the guests: `LP_NUM_THREADS=1` on Linux and Windows, with
+  `WGL_SWAP_INTERVAL=4` on Windows, and Windows' own update services off in its
+  images. Before that a fresh Windows session downloaded updates at 250 to 470%
+  CPU for minutes (measured on another host).
+
+The standard suite on release 64cea41, every test, with all of it:
+
+| | alone (20261224-204020-64cea41) | beside builds (20261224-213908-64cea41) |
+|---|---|---|
+| linux-deb | 155 of 155, 628 s | 155 of 155, 679 s |
+| linux-appimage | 150 of 150, 624 s | not run |
+| windows10 | 160 of 160, 720 s | 160 of 160, 765 s |
+| windows11 | 160 of 160, 720 s | 160 of 160, 767 s |
+| macos | 146 of 146, 10 skipped, 399 s | 146 of 146, 10 skipped, 427 s |
+
+No iso6 stream restarted in any of them. "Beside builds" is a Linux and a Windows
+VM compiling the whole time without a cache (14 builds). That is one run of each,
+and a third build beside the 8 GB macOS VM was not tried, for want of memory.
+
+What didn't help, or wasn't needed (one night's experiments, 24 to 25 December):
+
+- VirtualBox 7.2.22 on KVM drew on the host's Radeon and streamed whole when alone.
+  Beside builds iso1 failed 3 of 3 streams and iso6 2 of 5.
+- A GPU. `LP_NUM_THREADS=1` took a Linux VM drawing the app from 337% CPU to 102%,
+  and virgl to between 93 and 113% (on another host).
+- The pending QEMU patch that ends the two-second wrap made no visible difference
+  once the main thread was on time.
+
 ### A slow disk write during a screendump costs a Windows guest two seconds of USB (2026-12-24)
 The release run 20261223-130338-64cea41 failed 15 tests in a row on windows10,
 and 20261224-020547-64cea41 one. The tester makes the stream slip, and
@@ -694,8 +734,8 @@ three clean repeats of 23 December had none.
   24 gaps in 8 streams as things are (5 of the 8 had one), 4 in 8 with
   `screen.dump` on a tmpfs (3 of 8), and none in 4 with the tmpfs and real-time
   priority for QEMU's main thread and the board helper. The first two are half
-  iso6 and half iso1, the last iso6 only. None of it is installed: it means
-  changing what `host/setup.sh` installs.
+  iso6 and half iso1, the last iso6 only. All of it has been
+  installed since (the next entry up).
 
 **Restarting without coming back was librador's.** After the gap the six
 endpoints can be up to a dozen frames apart in no order, out of reach of both
