@@ -727,6 +727,11 @@ that fix, 23 tests in a row failed without one restart: `ok=` stood still and
   20 s stream gives the same counters: 3,782 good frames and no restart. With
   the queue limit asking for a restart (second commit of #529): 17,165 and
   17,137.
+- With both fixes, `hw.gain,hw.sweep` on windows10 with a screendump about
+  every 2 s: 14 of 203 tests not passed, never more than 2 in a row, over 19
+  gaps (runs 20261224-193336-cdbcda8 and -195828-). The release beside it: 31 of
+  203, up to 17 in a row, over 13 gaps (runs 20261224-192150-64cea41 and
+  -194423-).
 - That a slip can leave one endpoint behind the others is inferred. The packet
   recorder never caught it: not in 11 command-line streams of 150 s with about
   90 slips between them, nor in 34 minutes of the app's own tests.
