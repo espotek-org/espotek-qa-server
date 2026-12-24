@@ -16,6 +16,11 @@ NAMES=$(sed -n '/^VMS = {/,/^}/s/^    "\([a-z0-9-]*\)": Vm(.*/\1/p' "$HERE/qa_vm
 step() { printf '\n==> %s\n' "$*"; }
 die() { echo "setup: error: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || die "run as root"
+# Nothing here is changed under a test VM, and none starts until this ends: qa_vm.py takes the same lock.
+exec 9>>/run/qa-vm.lock
+flock -w 120 9 || die "another change to the VMs is going on (/run/qa-vm.lock)"
+up=$(systemctl list-units 'qa-vm@*' --state=active,activating,deactivating --plain --no-legend)
+[ -z "$up" ] || die "a test VM is running, so a QA run may be going on: $up"
 [ -n "$NAMES" ] || die "found no VMs in qa_vm.py"
 grep -q '^flags.* vmx ' /proc/cpuinfo || die "this CPU has no VT-x (the macOS guest needs an Intel one)"
 
@@ -60,7 +65,8 @@ udevadm control --reload
 udevadm trigger --subsystem-match=usb --attr-match=idVendor=03eb
 echo 'options kvm_intel nested=0' > /etc/modprobe.d/espotek-qa.conf
 
-systemctl enable --now qa-board.service
+systemctl enable qa-board.service
+systemctl restart qa-board.service  # with what was just installed
 
 step "Automatic upgrades don't restart the VMs"
 # Ubuntu installs security updates by itself, and needrestart then restarts every service that has an
