@@ -689,8 +689,13 @@ three clean repeats of 23 December had none.
 - It comes and goes with what the disk is doing. It was common in the first ten
   minutes after a guest starts and then stopped. 18 s of flushed 4 MB writes in
   the guest did not bring it back.
-- Not changed yet: writing the slices to a tmpfs (`/run`) should remove most of
-  it. That is a change to `host/qa_vm.py` and needs `host/setup.sh` run.
+- What reduces it, measured on 25 December with a Linux and a Windows build
+  running beside the VM (60 s streams with about 70 screendumps, fresh boots):
+  24 gaps in 8 streams as things are (5 of the 8 had one), 4 in 8 with
+  `screen.dump` on a tmpfs (3 of 8), and none in 4 with the tmpfs and real-time
+  priority for QEMU's main thread and the board helper. The first two are half
+  iso6 and half iso1, the last iso6 only. None of it is installed: it means
+  changing what `host/setup.sh` installs.
 
 **Restarting without coming back was librador's.** After the gap the six
 endpoints can be up to a dozen frames apart in no order, out of reach of both
