@@ -27,7 +27,7 @@ QUEUED = "0" * 15 + "1"
 LOW_QUEUED = "0" * 15 + "a"  # waiting at low priority, queued before QUEUED but starting after it
 TIMED_OUT = "0" * 15 + "4"  # a low-priority run the dispatcher stopped at its time limit
 COUNTS = {"pass": 1, "fail": 1, "skip": 0, "error": 0}
-RELEASE = {"tag": "unified-continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-11-27T00:00:00Z",
+RELEASE = {"tag": "continuous", "name": "x", "commit": "c" * 40, "published_at": "2026-11-27T00:00:00Z",
            "assets": {"Labrador-for-Windows.exe": {"size": 4e7, "sha256": "a" * 64, "updated_at": "2026-11-27T00:00"}}}
 FINISHED = {"phase": "finished", "done": 2, "total": None, "line": "", "updated_at": "2026-11-28T01:00:00+00:00"}
 RUNNING_REQUEST = {"source": {"kind": "qa-release", "ref": "qa/suite-next"}, "targets": ["windows11", "macos"],

@@ -13,14 +13,14 @@ from espotek_qa import cli, locks, release, runner, stop
 from espotek_qa.config import Paths
 from espotek_qa.locks import flock
 
-RELEASE = SimpleNamespace(tag="unified-continuous", commit="c" * 40, fingerprint="f" * 16)
+RELEASE = SimpleNamespace(tag="continuous", commit="c" * 40, fingerprint="f" * 16)
 
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch) -> Path:
     monkeypatch.setattr(cli, "PATHS", Paths(tmp_path))
     monkeypatch.setattr(cli, "load_config", lambda: SimpleNamespace(release_repo="espotek-org/labrador",
-                                                                    release_tag="unified-continuous"))
+                                                                    release_tag="continuous"))
     monkeypatch.setattr(release, "fetch_release", lambda repo, tag: RELEASE)
     for d in ("requests", "results.noindex", "state"):
         (tmp_path / d).mkdir()
