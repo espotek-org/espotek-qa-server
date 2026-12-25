@@ -70,7 +70,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     from contextlib import nullcontext
 
     from . import locks, stop
-    from .pause import describe, paused_or_none
+    from .pause import describe, describe_ran_out, paused_or_none, ran_out_or_none
     from .runner import run_release
 
     by_hand = args.request_json is None
@@ -84,6 +84,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             paused = paused_or_none(PATHS)
             if by_hand and paused is not None and not args.while_paused:
                 raise SystemExit(f"{describe(paused)}. If that is you, add --while-paused.")
+            ran_out = ran_out_or_none(PATHS)
+            if args.while_paused and ran_out is not None:
+                raise SystemExit(f"{describe_ran_out(ran_out)}. `qa resume`, and pause again.")
             run = run_release(load_config(), request)
     except stop.RunStopped:
         log("stopped on request before the run started; nothing was recorded")
@@ -124,7 +127,7 @@ def cmd_poll(args: argparse.Namespace) -> int:
         with locks.flock(PATHS.hold, "hold", on_wait=stop.check):
             paused = paused_or_none(PATHS)
             if paused is not None:
-                log(f"{describe(paused)}; a poll after `qa resume` tests the release")
+                log(f"{describe(paused)}; a poll after `qa resume`, or once the pause runs out, tests the release")
                 return 0
             run = run_release(cfg, RunRequest(Source("release", None), origin="poll"))
     except stop.RunStopped:
@@ -143,7 +146,20 @@ def cmd_poll(args: argparse.Namespace) -> int:
 def cmd_pause(args: argparse.Namespace) -> int:
     from .pause import pause
 
-    pause(PATHS, args.reason)
+    try:
+        pause(PATHS, args.reason, args.minutes)
+    except ValueError as e:
+        args.parser.error(str(e))
+    return 0
+
+
+def cmd_extend(args: argparse.Namespace) -> int:
+    from .pause import extend
+
+    try:
+        extend(PATHS, args.minutes)
+    except ValueError as e:
+        args.parser.error(str(e))
     return 0
 
 
@@ -175,12 +191,14 @@ def cmd_queue_add(args: argparse.Namespace) -> int:
 
 def cmd_queue_list(args: argparse.Namespace) -> int:
     from . import spool
-    from .pause import describe, paused_or_none
+    from .pause import describe, describe_ran_out, paused_or_none, ran_out_or_none
     from .request import RunRequest
 
-    paused = paused_or_none(PATHS)
+    paused, ran_out = paused_or_none(PATHS), ran_out_or_none(PATHS)
     if paused is not None:
         print(f"PAUSED: {describe(paused)}")
+    if ran_out is not None:
+        print(f"{describe_ran_out(ran_out)}. The next run flashes the release's firmware first")
     for entry in spool.pending_json(PATHS.requests):
         print(f"(not read yet) {json.dumps(entry)}")
     if not PATHS.queue_view.exists():  # no dispatcher has run yet
@@ -338,7 +356,13 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("pause", help="have the tester to yourself: waits for what is running, and nothing starts until "
                                      "`qa resume`, whatever you run in between")
     p.add_argument("reason", help="shown on the results site")
-    p.set_defaults(fn=cmd_pause)
+    p.add_argument("--minutes", type=int, required=True,
+                   help="how long you need it, counted from when it is yours. After that the queue carries on, and the "
+                        "next run flashes the release's firmware over whatever is on the board")
+    p.set_defaults(fn=cmd_pause, parser=p)
+    p = sub.add_parser("extend", help="give your pause more time")
+    p.add_argument("minutes", type=int, help="from now")
+    p.set_defaults(fn=cmd_extend, parser=p)
     p = sub.add_parser("resume", help="end a pause: the queue and the poll carry on")
     p.set_defaults(fn=cmd_resume)
 

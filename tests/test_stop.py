@@ -197,7 +197,7 @@ def make_run(home: Path, events: list, monkeypatch, **platform_hooks) -> runner.
     platform = FakePlatform(FakeGuest(app_out, events), events, **platform_hooks)
     monkeypatch.setattr(runner, "vm_session", lambda cfg, platform, logs: platform.session(cfg, logs))
     monkeypatch.setattr(runner.Run, "update_board_firmware",
-                        lambda self: (events.append("board check"), (True, True, "already current"))[1])
+                        lambda self, force=False: (events.append("board check"), (True, True, "already current"))[1])
     # the checks of labrador-cli have their own tests (test_cli_checks.py)
     monkeypatch.setattr(runner, "CliChecks", lambda *args: SimpleNamespace(run_all=lambda: None))
     cfg = SimpleNamespace(board_lock=home / "board.lock")

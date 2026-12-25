@@ -20,7 +20,7 @@ then starts before every low one. Whatever goes before the queue holds the hold 
 (config.Paths.hold), and nothing starts from the queue while it is held: `qa poll` once it
 has found a new release, until that release's run has ended; a `qa run` started by hand; and
 a deploy while it waits for the run in progress to end and replaces the app. Nothing starts either
-while the tester is paused for work by hand (pause.py).
+while the tester is paused for work by hand, until that pause ends or runs out (pause.py).
 
 A low-priority run has a hard wall-clock limit, spool.LOW_PRIORITY_LIMIT_S from the start of
 its `qa run`. Past it the dispatcher sends that `qa run` SIGTERM once, the clean stop path:
@@ -238,14 +238,17 @@ class Dispatcher:
         return waiting[0] if waiting else None
 
     def start_next(self) -> None:
+        from .pause import describe_ran_out, paused_or_none, ran_out_or_none  # pause.py imports this module
+
         if self.child is not None:
             return
         item = self.next_item_or_none()
         if item is None or locks.is_held(self.paths.run_lock):
             return
-        if self.paths.paused.exists():
+        if paused_or_none(self.paths) is not None:
             if not self.deferring:
-                log("the tester is paused (`qa pause`), so nothing starts from the queue until `qa resume`")
+                log("the tester is paused (`qa pause`), so nothing starts from the queue until `qa resume` "
+                    "or until the pause runs out")
             self.deferring = True
             return
         # A new release, a run started by hand or a deploy holds the hold lock, and goes first:
@@ -257,6 +260,11 @@ class Dispatcher:
             self.deferring = True
             return
         self.deferring = False
+        ran_out = ran_out_or_none(self.paths)
+        if ran_out is not None:
+            log(f"{describe_ran_out(ran_out)}. The queue carries on")
+            self.action("pause", ran_out["since"], "ran out", f"nobody ended it by {ran_out['until']}, so the queue "
+                        f"carried on: {ran_out['reason']}")
         request = RunRequest.from_json(item["request"])
         self.paths.queue_logs.mkdir(parents=True, exist_ok=True)
         # The child's stdout (its run directory, printed at the end) and stderr go to files, so

@@ -272,11 +272,12 @@ def _lsusb_has_board(guest: Guest) -> tuple[bool, str]:
     return r.returncode == 0 and "03eb:" in r.stdout, r.stdout.strip()
 
 
-def update_board_firmware(guest: Guest, appimage: Path) -> subprocess.CompletedProcess:
-    """Run the AppImage's `labrador-cli update-firmware` and return what it did. As root, so that it
-    needn't wait for udev to let a user open the bootloader (FINDINGS.md, 2026-11-29)."""
+def update_board_firmware(guest: Guest, appimage: Path, *, force: bool) -> subprocess.CompletedProcess:
+    """Run the AppImage's `labrador-cli update-firmware` and return what it did. It leaves a board that
+    reports the release's version alone, unless `force`. As root, so that it needn't wait for udev to
+    let a user open the bootloader (FINDINGS.md, 2026-11-29)."""
     guest.put(appimage, appimage.name)
-    return guest.run(f"chmod +x ~/{appimage.name} && sudo ~/{appimage.name} cli update-firmware",
+    return guest.run(f"chmod +x ~/{appimage.name} && sudo ~/{appimage.name} cli update-firmware{' --force' if force else ''}",
                      timeout=600, check=False)
 
 

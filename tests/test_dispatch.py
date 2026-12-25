@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -20,7 +21,7 @@ from espotek_qa import spool
 from espotek_qa.config import Paths
 from espotek_qa.dispatch import STALE_TMP_S, Dispatcher
 from espotek_qa.locks import flock
-from espotek_qa.pause import pause, resume
+from espotek_qa.pause import MAX_MINUTES, extend, pause, resume
 from espotek_qa.request import RunRequest, Source
 
 STANDIN = r'''
@@ -257,7 +258,7 @@ def test_nothing_starts_while_the_hold_lock_is_held(home: Path, capsys):
 def test_a_paused_tester_starts_nothing_between_one_command_and_the_next(home: Path):
     # 25 December 2026: the locks were free for a moment between two runs by hand, and a queued run started
     paths, d = Paths(home), dispatcher(home)
-    pause(paths, "installing a new host version", settle_s=0.01)
+    pause(paths, "installing a new host version", 30, settle_s=0.01)
     spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     for _ in range(3):
         with flock(paths.hold, "hold"), flock(paths.run_lock, "run"):  # one command by hand
@@ -268,7 +269,7 @@ def test_a_paused_tester_starts_nothing_between_one_command_and_the_next(home: P
     d.step()
     assert item(d, "a" * 16)["status"] == "queued"
     with pytest.raises(RuntimeError, match="installing a new host version"):
-        pause(paths, "somebody else", settle_s=0.01)
+        pause(paths, "somebody else", 30, settle_s=0.01)
     resume(paths)
     drive(d, lambda: item(d, "a" * 16)["status"] == "done")
     with pytest.raises(RuntimeError, match="isn't paused"):
@@ -279,16 +280,105 @@ def test_a_pause_waits_for_the_run_in_progress(home: Path):
     d = dispatcher(home, "wait")
     spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
     drive(d, lambda: (home / "state" / "running.json").exists())
-    t = threading.Thread(target=pause, args=(Paths(home), "work"), kwargs={"settle_s": 0.02})
+    t = threading.Thread(target=pause, args=(Paths(home), "work", 30), kwargs={"settle_s": 0.02})
     t.start()
-    for _ in range(10):
+    for _ in range(60):
         d.step()
         time.sleep(0.02)
     assert t.is_alive()
+    # the wait costs none of the 30 minutes: since stays, and until has moved on by the second or so waited
+    waited = json.loads(Paths(home).paused.read_text())
+    assert datetime.fromisoformat(waited["until"]) - datetime.fromisoformat(waited["since"]) > timedelta(minutes=30)
     (home / "go").touch()
     drive(d, lambda: item(d, "a" * 16)["status"] == "done")
     t.join(5)
     assert not t.is_alive()
+
+
+def run_out(paths: Paths) -> None:
+    """What the clock does to a pause."""
+    paused = json.loads(paths.paused.read_text())
+    paths.paused.write_text(json.dumps(paused | {"until": "2026-12-25T02:05:00+00:00"}))
+
+
+def test_a_pause_nobody_ended_runs_out(home: Path):
+    # 26 December 2026: an agent was cut off while it held the pause, and the tester stood idle for seven hours
+    paths, d = Paths(home), dispatcher(home)
+    pause(paths, "trial builds", 60, settle_s=0.01)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    d.step()
+    assert item(d, "a" * 16)["status"] == "queued"
+    run_out(paths)
+    drive(d, lambda: item(d, "a" * 16)["status"] == "done")
+    [action] = [a for a in d.state["actions"] if a["action"] == "pause"]
+    assert action["status"] == "ran out" and "trial builds" in action["message"]
+
+
+def test_a_run_by_hand_goes_on_past_the_limit(home: Path):
+    paths, d = Paths(home), dispatcher(home)
+    pause(paths, "work", 60, settle_s=0.01)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "normal"))
+    with flock(paths.hold, "hold"), flock(paths.run_lock, "run"):  # `qa run --while-paused`
+        run_out(paths)
+        for _ in range(3):
+            d.step()
+        assert item(d, "a" * 16)["status"] == "queued" and d.child is None
+    drive(d, lambda: item(d, "a" * 16)["status"] == "done")
+
+
+def test_extend_moves_the_limit_of_a_pause_in_force_only(home: Path):
+    paths = Paths(home)
+    with pytest.raises(RuntimeError, match="isn't paused"):
+        extend(paths, 10)
+    pause(paths, "work", 1, settle_s=0.01)
+    extend(paths, 90)
+    paused = json.loads(paths.paused.read_text())
+    assert paused["reason"] == "work"
+    assert datetime.fromisoformat(paused["until"]) > datetime.now(UTC) + timedelta(minutes=89)
+    run_out(paths)
+    with pytest.raises(RuntimeError, match="ran out at .*: work"):  # a run may be starting
+        extend(paths, 10)
+
+
+def test_the_next_to_pause_is_told_what_a_pause_that_ran_out_may_have_left(home: Path):
+    paths = Paths(home)
+    pause(paths, "trial firmware", 30, settle_s=0.01)
+    run_out(paths)
+    with pytest.raises(RuntimeError, match="trial firmware.*update-firmware --force"):
+        pause(paths, "somebody else", 30, settle_s=0.01)
+    resume(paths)
+    pause(paths, "somebody else", 30, settle_s=0.01)
+
+
+def test_a_wait_whose_pause_was_ended_does_not_take_it_back(home: Path):
+    paths = Paths(home)
+    failed: list[str] = []
+
+    def wait():
+        try:
+            pause(paths, "work", 30, settle_s=0.02)
+        except RuntimeError as e:
+            failed.append(str(e))
+
+    with flock(paths.run_lock, "run"):
+        t = threading.Thread(target=wait)
+        t.start()
+        while not paths.paused.exists():
+            time.sleep(0.005)
+        time.sleep(0.05)
+        while paths.paused.exists():  # it may be rewriting the file just as this ends the pause
+            resume(paths)
+            time.sleep(0.05)
+        t.join(5)
+    assert not t.is_alive() and not paths.paused.exists()
+    assert failed and "qa resume" in failed[0]
+
+
+@pytest.mark.parametrize("minutes", [0, -5, MAX_MINUTES + 1])
+def test_a_pause_has_a_sane_length(home: Path, minutes: int):
+    with pytest.raises(ValueError, match=f"1 to {MAX_MINUTES} minutes"):
+        pause(Paths(home), "work", minutes, settle_s=0.01)
+    assert not Paths(home).paused.exists()
 
 
 def test_a_poll_that_died_holds_nothing_up(home: Path):

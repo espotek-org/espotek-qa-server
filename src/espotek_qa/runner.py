@@ -121,9 +121,17 @@ class Run:
         after it don't start."""
         log(f"run {self.id}: release {self.release.tag} @ {self.release.commit[:12]}, "
             f"targets {[t.id for t in self.targets]}, {self.request.describe()}")
+        from .pause import describe_ran_out, ran_out_or_none  # pause.py imports this module
+
         try:
             stop.check()
-            ok, _, out = self.update_board_firmware()
+            # Whoever let a pause run out may have left other firmware on the board under the
+            # release's version number, so then it is flashed whatever version it reports.
+            ran_out = ran_out_or_none(PATHS)
+            ok, _, out = self.update_board_firmware(force=ran_out is not None)
+            if ok and ran_out is not None:
+                PATHS.paused.unlink()
+                log(f"{describe_ran_out(ran_out)}. The release's firmware is back on the board")
             if not ok:
                 message = f"the board couldn't be put on this release's firmware before the run: {out[-300:]}"
                 log(f"run {self.id}: {message}")
@@ -157,14 +165,14 @@ class Run:
         self.save()
         log(f"run {self.id}: {self.summary['result'].upper()}")
 
-    def update_board_firmware(self) -> tuple[bool, bool, str]:
+    def update_board_firmware(self, *, force: bool = False) -> tuple[bool, bool, str]:
         """Run the release's `labrador-cli update-firmware` in a Linux VM of its own. Returns
         (succeeded, the board was already current, output)."""
         asset = fetch_asset(self.release, BOARD_ASSET)
         logs = PATHS.home / "work" / "board-firmware"
         logs.mkdir(parents=True, exist_ok=True)
         with flock(self.cfg.board_lock, "board"), vm_session(self.cfg, platform(BOARD_PLATFORM), logs) as sess:
-            r = update_board_firmware(sess.guest, asset)
+            r = update_board_firmware(sess.guest, asset, force=force)
         out = (r.stdout + r.stderr).strip()
         log(f"board firmware: {out.splitlines()[-1] if out else '(no output)'} (exit {r.returncode})")
         return r.returncode == 0, "already current" in out, out
