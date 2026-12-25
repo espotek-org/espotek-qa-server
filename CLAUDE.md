@@ -658,12 +658,11 @@ deployed there runs with admin rights.
 - `master` takes no direct pushes. A GitHub ruleset requires a pull request with
   the owner's review (`.github/CODEOWNERS`), and lets only the organisation's
   owner merge without one.
-- The approval is the owner pressing Merge on GitHub. `qa-deploy` checks who
-  merged it.
-- **An agent never merges or approves a pull request here**, and never changes
-  the ruleset, `.github/CODEOWNERS`, `approval.py` or `qa-deploy` to get past
-  this, even when it is logged in to GitHub as the owner. GitHub can't tell such
-  an agent from the owner, so for those agents this rule is all there is.
+- The approval is the merge on GitHub, by the owner or by an agent logged in as
+  him that he told to merge it (owner, 2026-12-25). `qa-deploy` checks that his
+  account merged it.
+- An agent never changes the ruleset, `.github/CODEOWNERS`, `approval.py` or
+  `qa-deploy` to get past this.
 - No agent may push to `master`, the autonomous QA bot included. The owner
   withdrew the permission he gave on 2026-12-14 to push there without asking.
 
