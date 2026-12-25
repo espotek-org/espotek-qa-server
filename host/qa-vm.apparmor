@@ -41,6 +41,8 @@ profile qa-vm flags=(attach_disconnected,mediate_deleted) {
   /var/lib/qa-vms/*/{golden.qcow2,golden-vars.fd,code.fd,opencore.qcow2,osk} rk,
   owner /var/lib/qa-vms/*/{run,build}/ r,
   owner /var/lib/qa-vms/*/{run,build}/** rwk,
+  owner /run/qa-vm-*/ r,
+  owner /run/qa-vm-*/** rwk,
   owner /tmp/** rwk,
   owner /var/tmp/** rwk,
 }

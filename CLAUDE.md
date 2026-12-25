@@ -329,6 +329,17 @@ labrador repo. The server depends only on this:
 - **A session can't change its golden disk**: root owns it, and the VM's user
   only reads it. Each VM's QEMU runs as its own user under AppArmor
   (`host/qa-vm.apparmor`) and systemd's sandboxing (`host/qa-vm@.service`).
+- **Only whoever started a test VM can stop it** (owner, 2026-12-25, after an agent
+  working by hand stopped a queued run's VM): starting one prints a session number,
+  and `stop` needs it. `host/setup.sh` refuses while a test VM runs. Never go round either with
+  `systemctl stop qa-vm@...`.
+- **Work on the tester by hand goes between `qa pause "<why>"` and `qa resume`**, on
+  the controller. The pause waits for what is running, then nothing starts from the
+  queue or for a new release until it is lifted, across commands and reboots; your
+  own runs need `qa run --while-paused`. Don't hold the lock files from a shell
+  instead: a queued run started in the moment between two commands (2026-12-25).
+  A change to both the host and the controller always needs a pause: `qa pause`,
+  `sudo host/setup.sh`, `qa-deploy`, `qa resume`.
 - One test VM at a time, 4 vCPUs each. The hardware of each is the table in
   `host/qa_vm.py`, not the controller's config.
 - air is a test machine the owner treats as a burner, and so is its board:
@@ -461,9 +472,10 @@ All in the controller, as systemd units that bootstrap.sh writes:
 - **`espotek-qa-bot`** (GitHub account, member of espotek-org, Maintain on
   `espotek-org/labrador` since 2026-11-25, so it can push `qa/**` branches;
   the owner wants every maintainer able to push every branch) opens PRs for
-  app and firmware fixes. Its login lives on the owner's dev Mac, not on air
-  (owner's decision, 2026-12-01: nothing that can push belongs on the machine
-  that runs unreleased builds). There, `gh` acts as the bot with
+  app and firmware fixes. Its login lives on the owner's dev Mac and, since
+  2026-12-25 (owner's decision), on the VM host, outside every VM. No VM that runs
+  unreleased builds may ever reach it (owner, 2026-12-01: nothing that can push
+  belongs on the machine that runs them). On the Mac, `gh` acts as the bot with
   `GH_CONFIG_DIR=~/.config/gh-espotek-qa-bot`, and the labrador repo has the
   remotes `bot` (espotek-org/labrador, for `qa/**` branches) and `bot-fork`
   (espotek-qa-bot/labrador, for PR branches), whose URLs carry the bot's user

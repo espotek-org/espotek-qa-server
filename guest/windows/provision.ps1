@@ -40,6 +40,10 @@ New-ItemProperty $eng -Name ScoobeSystemSettingEnabled -PropertyType DWord -Valu
 # 0x80070057 in a VM without a GPU.
 Write-Output "OpenGL: Mesa draws on the CPU (llvmpipe)"
 [Environment]::SetEnvironmentVariable('GALLIUM_DRIVER', 'llvmpipe', 'Machine')
+# One thread to draw with and every fourth screen refresh: left alone, drawing takes every CPU of the VM,
+# which the app's USB threads then wait for.
+[Environment]::SetEnvironmentVariable('LP_NUM_THREADS', '1', 'Machine')
+[Environment]::SetEnvironmentVariable('WGL_SWAP_INTERVAL', '4', 'Machine')
 
 # schtasks.exe with a task definition, not Register-ScheduledTask: Windows 7 has no
 # ScheduledTasks module. Interactive token: the job runs in the logged-on desktop.

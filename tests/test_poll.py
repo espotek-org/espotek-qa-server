@@ -107,3 +107,17 @@ def test_the_dispatchers_own_run_takes_no_hold(home: Path, calls: dict, monkeypa
     request = RunRequest(Source("qa-release", "qa/explore"), targets=("macos",), tests=("explore.edges",))
     assert run_by_hand(["--request-json", json.dumps(request.to_json())]) == 0
     assert calls["runs"] == [{"origin": "cli", "hold_held": False}]
+
+
+def test_a_paused_tester_tests_a_new_release_after_the_pause(home: Path, calls: dict, monkeypatch):
+    monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
+    (home / "results.noindex" / "paused.json").write_text('{"reason": "work", "since": "2026-12-25T00:00:00+00:00"}')
+    assert poll() == 0
+    assert calls["runs"] == [] and not (home / "state" / "last_tested.json").exists()
+    with pytest.raises(SystemExit, match="paused since .*: work.*--while-paused"):
+        args = cli.build_parser().parse_args(["run"])
+        args.fn(args)
+    args = cli.build_parser().parse_args(["run", "--while-paused"])
+    assert args.fn(args) == 0 and len(calls["runs"]) == 1
+    (home / "results.noindex" / "paused.json").unlink()
+    assert poll() == 0 and len(calls["runs"]) == 2

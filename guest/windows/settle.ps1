@@ -43,4 +43,16 @@ foreach ($ngen in $ngens) {
 
 & "$env:windir\System32\MSchedExe.exe" Start
 'Automatic Maintenance: started'
+
+# The policy above stops Windows Update's own schedule, not what each fresh session of a VM starts by
+# itself: update scans, Store apps, Delivery Optimization and Edge. They took 250 to 470% CPU for minutes.
+# Last, because Defender's update above needs some of these services.
+foreach ($p in @(@('WindowsStore', 'AutoDownload', 2), @('Windows\DeliveryOptimization', 'DODownloadMode', 99))) {
+    New-Item -Force "HKLM:\SOFTWARE\Policies\Microsoft\$($p[0])" | Out-Null
+    New-ItemProperty "HKLM:\SOFTWARE\Policies\Microsoft\$($p[0])" -Name $p[1] -PropertyType DWord -Value $p[2] -Force | Out-Null
+}
+foreach ($s in 'UsoSvc', 'wuauserv', 'DoSvc', 'BITS', 'InstallService', 'edgeupdate', 'edgeupdatem') {
+    $key = "HKLM:\SYSTEM\CurrentControlSet\Services\$s"
+    if (Test-Path $key) { Set-ItemProperty $key -Name Start -Value 4; "service off from the next start: $s" }
+}
 'settle: work done'

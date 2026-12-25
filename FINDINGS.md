@@ -664,6 +664,126 @@ linux-appimage, 6 in a row of linux-deb; run 20261221-105527-621ef7d).
 - Anything else that is ever asked of QEMU while the board streams has the same
   4 ms to answer in.
 
+### QA beside builds: it needs QEMU's main thread on time, not a GPU (2026-12-25)
+The host also builds other projects. Beside those builds Windows and Linux runs
+lost USB data, whether the builds had low priority or the QA VM had cores of its
+own (7 failures and 2 errors with four threads to itself).
+
+What cured it (`host/qa_vm.py`, `host/qa-vm@.service`, `host/qa-board.service`):
+
+- `screen.dump` on a tmpfs, because QEMU's main thread, which runs the guest's USB
+  clock, waited up to 78 ms for the disk while it wrote there.
+- Real-time priority for that thread and for the board's helper. systemd's
+  `CPUSchedulingResetOnFork` keeps it from the threads QEMU starts, so the guest's
+  CPUs run as before.
+- Less load inside the guests: `LP_NUM_THREADS=1` on Linux and Windows, with
+  `WGL_SWAP_INTERVAL=4` on Windows, and Windows' own update services off in its
+  images. Before that a fresh Windows session downloaded updates at 250 to 470%
+  CPU for minutes (measured on another host).
+
+The standard suite on release 64cea41, every test, with all of it:
+
+| | alone (20261224-204020-64cea41) | beside builds (20261224-213908-64cea41) |
+|---|---|---|
+| linux-deb | 155 of 155, 628 s | 155 of 155, 679 s |
+| linux-appimage | 150 of 150, 624 s | not run |
+| windows10 | 160 of 160, 720 s | 160 of 160, 765 s |
+| windows11 | 160 of 160, 720 s | 160 of 160, 767 s |
+| macos | 146 of 146, 10 skipped, 399 s | 146 of 146, 10 skipped, 427 s |
+
+No iso6 stream restarted in any of them. "Beside builds" is a Linux and a Windows
+VM compiling the whole time without a cache (14 builds). That is one run of each,
+and a third build beside the 8 GB macOS VM was not tried, for want of memory.
+
+What didn't help, or wasn't needed (one night's experiments, 24 to 25 December):
+
+- VirtualBox 7.2.22 on KVM drew on the host's Radeon and streamed whole when alone.
+  Beside builds iso1 failed 3 of 3 streams and iso6 2 of 5.
+- A GPU. `LP_NUM_THREADS=1` took a Linux VM drawing the app from 337% CPU to 102%,
+  and virgl to between 93 and 113% (on another host).
+- The pending QEMU patch that ends the two-second wrap made no visible difference
+  once the main thread was on time.
+
+### A slow disk write during a screendump costs a Windows guest two seconds of USB (2026-12-24)
+The release run 20261223-130338-64cea41 failed 15 tests in a row on windows10,
+and 20261224-020547-64cea41 one. The tester makes the stream slip, and
+librador then couldn't get it back, in two different ways.
+
+**The slip is ours.** Windows schedules isochronous transfers by frame number.
+When QEMU's main thread is more than 32 ms late its xHCI takes the number for
+one that is still to come and waits a whole wrap of the counter, 2,048 ms
+(`xhci_calc_iso_kick`). In the app's log that is a jump of about 2,048 in
+`frame stats: dropped=`. Every jump over 300 frames in this host's logs up to
+that day is that size or a multiple of it, in Windows guests only, and the
+three clean repeats of 23 December had none.
+
+- Asking for screendumps provokes it. A 15 s iso6 stream without them was
+  whole; 40 s with 76 of them lost 10,262 frames, five wraps.
+- What holds the thread is mostly the disk. `ctl_screendump` has QEMU write
+  each 128 kB slice to `screen.dump` on the volume the guests' disks are on, and
+  QEMU does that in its main thread. Its state, sampled every half millisecond
+  from the host, over 48 streams with screendumps: all 14 in which it was in
+  disk wait for 32 ms or more had the two-second gap, 4 more had the gap
+  without such a wait (not explained), and 30 had neither. Waits of over
+  100 ms were seen.
+- It comes and goes with what the disk is doing. It was common in the first ten
+  minutes after a guest starts and then stopped. 18 s of flushed 4 MB writes in
+  the guest did not bring it back.
+- What reduces it, measured on 25 December with a Linux and a Windows build
+  running beside the VM (60 s streams with about 70 screendumps, fresh boots):
+  24 gaps in 8 streams as things are (5 of the 8 had one), 4 in 8 with
+  `screen.dump` on a tmpfs (3 of 8), and none in 4 with the tmpfs and real-time
+  priority for QEMU's main thread and the board helper. The first two are half
+  iso6 and half iso1, the last iso6 only. All of it has been
+  installed since (the next entry up).
+
+**Restarting without coming back was librador's.** After the gap the six
+endpoints can be up to a dozen frames apart in no order, out of reach of both
+its searches, and it restarts its transfers. The restart left the USB endpoints running, and
+usb-redir keeps a packet queue for each one, so the difference survived. A
+recording of every packet shows four restarts in a row beginning with the
+offsets they were meant to clear (-11, -12, -9, 0, -1, 1). A new session
+selects the alt setting again, which empties the queues.
+
+- Fix (bot PR #529): the restart selects the alt setting again too. Restarts
+  that brought the stream back into step, with screendumps throughout: 19 of 45
+  before, 16 of 16 after. The most failures in a row in one stream: 12, and 0.
+- With a screendump about every 2 s, `hw.gain,hw.sweep` three times on
+  windows10: 28 of 87 tests not passed and 141 restarts on the release (run
+  20261224-111438-64cea41), 7 of 87 and 10 restarts with the fix (run
+  20261224-112556-e23590b).
+
+**Never restarting was librador's too.** In run 20261224-115153-e23590b, with
+that fix, 23 tests in a row failed without one restart: `ok=` stood still and
+`unvalidated=` rose by 1,000 a second. The release does it as well (runs
+20261224-011043-64cea41, -014334-, -111438- and -113721-).
+
+- librador keeps up to 1,056 packets for each endpoint. Past that it dropped one
+  from each and marked one to skip on an endpoint with none queued. An endpoint
+  that far behind delivers one a frame like the rest, so every packet it
+  delivered was skipped, no frame was whole again, and only frames that arrive
+  wrong ask for a restart.
+- Withholding 2,048 packets of one endpoint, or of every other one, 5 s into a
+  20 s stream gives the same counters: 3,782 good frames and no restart. With
+  the queue limit asking for a restart (second commit of #529): 17,165 and
+  17,137.
+- With both fixes, `hw.gain,hw.sweep` on windows10 with a screendump about
+  every 2 s: 14 of 203 tests not passed, never more than 2 in a row, over 19
+  gaps (runs 20261224-193336-cdbcda8 and -195828-). The release beside it: 31 of
+  203, up to 17 in a row, over 13 gaps (runs 20261224-192150-64cea41 and
+  -194423-).
+- That a slip can leave one endpoint behind the others is inferred. The packet
+  recorder never caught it: not in 11 command-line streams of 150 s with about
+  90 slips between them, nor in 34 minutes of the app's own tests.
+
+**Reading a run:**
+
+- A gap still fails the test it lands in, with or without the fix. A windows
+  run with one or two failed stream tests and a jump of about 2,048 in
+  `dropped=` just before them is this, not the build.
+- Run 20261224-113721-64cea41 counts for nothing: another agent traced the
+  host's QEMU during it.
+
 ### An automatic library upgrade restarted the VMs in the middle of a run (2026-12-22)
 Ubuntu installs security updates by itself, and needrestart then restarts every
 service that still has an old library open. QEMU has about 40 libraries open,

@@ -15,6 +15,13 @@ EnvironmentFile=/run/qa-vm/%i.env
 ExecStartPre=/usr/local/lib/espotek-qa/qa_vm.py prepare %i ${MODE}
 ExecStart=/usr/local/lib/espotek-qa/qa_vm.py launch %i ${MODE}
 AppArmorProfile=qa-vm
+RuntimeDirectory=qa-vm-%i
+RuntimeDirectoryMode=0700
+# QEMU's main thread runs the guest's USB clock, which may not be 4 ms late (Windows: 32). It is the only
+# thread with this priority: the ones it starts, the guest's CPUs among them, get the ordinary one.
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=20
+CPUSchedulingResetOnFork=yes
 # The tests stream from the board in real time, so a test VM goes before everything else on the
 # host but the board's own service.
 CPUWeight=1000

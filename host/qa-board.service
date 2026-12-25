@@ -14,8 +14,9 @@ RestartSec=1
 RuntimeDirectory=qa-board
 RuntimeDirectoryMode=0750
 UMask=0007
-# The board sends every millisecond.
-Nice=-15
+# The board sends every millisecond, and QEMU's main thread (qa-vm@.service) waits for what is passed on.
+CPUSchedulingPolicy=fifo
+CPUSchedulingPriority=21
 CPUWeight=2000
 
 ProtectSystem=strict

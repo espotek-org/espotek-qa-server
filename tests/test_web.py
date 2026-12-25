@@ -27,6 +27,13 @@ def test_crawlers_are_asked_to_stay_out(client):
     assert client.get("/").headers["X-Robots-Tag"] == "noindex, nofollow"
 
 
+def test_a_pause_is_shown_with_its_reason(client, results):
+    assert "Paused for work" not in client.get("/").text
+    (results / "paused.json").write_text('{"reason": "new <b>host</b> version", "since": "2026-12-25T00:00:00+00:00"}')
+    page = client.get("/").text
+    assert "Paused for work on the tester since 2026-12-25 00:00:00" in page and "new &lt;b&gt;host" in page
+
+
 def test_files_cannot_escape_the_results_dir(client):
     assert client.get("/files/r1/run.json").status_code == 200
     assert client.get("/files/../../../etc/passwd").status_code == 404

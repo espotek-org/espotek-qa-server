@@ -19,7 +19,8 @@ normal request that arrives while a low-priority run is going waits for it to en
 then starts before every low one. Whatever goes before the queue holds the hold lock
 (config.Paths.hold), and nothing starts from the queue while it is held: `qa poll` once it
 has found a new release, until that release's run has ended; a `qa run` started by hand; and
-a deploy while it waits for the run in progress to end and replaces the app.
+a deploy while it waits for the run in progress to end and replaces the app. Nothing starts either
+while the tester is paused for work by hand (pause.py).
 
 A low-priority run has a hard wall-clock limit, spool.LOW_PRIORITY_LIMIT_S from the start of
 its `qa run`. Past it the dispatcher sends that `qa run` SIGTERM once, the clean stop path:
@@ -241,6 +242,11 @@ class Dispatcher:
             return
         item = self.next_item_or_none()
         if item is None or locks.is_held(self.paths.run_lock):
+            return
+        if self.paths.paused.exists():
+            if not self.deferring:
+                log("the tester is paused (`qa pause`), so nothing starts from the queue until `qa resume`")
+            self.deferring = True
             return
         # A new release, a run started by hand or a deploy holds the hold lock, and goes first:
         # when the run it waited behind ends, it is the next to take the run lock.
