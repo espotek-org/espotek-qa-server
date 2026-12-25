@@ -1,0 +1,11 @@
+# A restart can leave the relay's own USB port powered, and the relay as it was: at boot the board gets its power.
+[Unit]
+Description=Give the Labrador board its power
+ConditionPathExists=/etc/espotek-qa/relay
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/espotek-qa/relay.py off
+
+[Install]
+WantedBy=multi-user.target

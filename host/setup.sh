@@ -43,7 +43,8 @@ id qactl >/dev/null 2>&1 || useradd --system --home-dir /var/lib/qactl --create-
 step "Control script, services and sandboxing"
 install -d -m 755 "$LIB" /etc/espotek-qa
 install -m 755 "$HERE/qa_vm.py" "$HERE/labrador_board.py" "$HERE/relay.py" "$HERE/controller-poweroff" "$LIB/"
-install -m 644 "$HERE/qa-vm@.service" "$HERE/qa-board.service" "$HERE/qa-controller.service" /etc/systemd/system/
+install -m 644 "$HERE/qa-vm@.service" "$HERE/qa-board.service" "$HERE/qa-controller.service" \
+  "$HERE/qa-unplug.service" "$HERE/qa-relay-off.service" /etc/systemd/system/
 printf 'nameserver 1.1.1.1\nnameserver 1.0.0.1\n' > /etc/espotek-qa/resolv.conf
 for p in qa-vm qa-controller; do
   install -m 644 "$HERE/$p.apparmor" "/etc/apparmor.d/$p"
@@ -68,7 +69,7 @@ udevadm trigger --subsystem-match=usb --attr-match=idVendor=03eb
 udevadm trigger --subsystem-match=hidraw
 echo 'options kvm_intel nested=0' > /etc/modprobe.d/espotek-qa.conf
 
-systemctl enable qa-board.service
+systemctl enable qa-board.service qa-relay-off.service
 systemctl restart qa-board.service  # with what was just installed
 
 step "Automatic upgrades don't restart the VMs"

@@ -67,6 +67,19 @@ still to build.
 sudo systemctl enable --now espotek-qa-poll.timer espotek-qa-dispatch.path espotek-qa-dispatch.service
 ```
 
+**5. A relay, if the tests are to unplug the board.** The app's replug tests need
+one, and are skipped without it. `host/relay.py` drives a one-channel HID relay
+marked LCUS_HID_X1 (USB ID 5131:2007). Cut only the red 5 V wire of a short USB
+extension lead and put its ends in the relay's COM and NC terminals, so that the
+board has power whenever the relay is off or unplugged. The board goes on the
+lead, the relay in a USB port of its own. Then tell the host about it and check
+that the board leaves the bus and comes back:
+
+```sh
+sudo touch /etc/espotek-qa/relay
+/usr/local/lib/espotek-qa/relay.py on; sleep 2; lsusb -d 03eb:; /usr/local/lib/espotek-qa/relay.py off
+```
+
 ### The Linux images
 
 `linux` is Ubuntu 24.04 (x86_64), made from its cloud image. `linux-i386` is

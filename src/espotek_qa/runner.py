@@ -30,6 +30,7 @@ from .locks import flock
 from .request import RunRequest, Source
 from .session import Session, vm_session
 from .stop import RunStopped
+from .unplug import Unplugger
 
 # The cap on one run of --auto-qa, multiplied by the request's repeat count.
 AUTO_QA_TIMEOUT_S = 2 * 3600
@@ -41,6 +42,8 @@ AUTO_QA_STALL_S = 10 * 60
 # can take minutes) means the build doesn't support it.
 AUTO_QA_STARTUP_MIN_S = 120
 POLL_S = 10
+# Once the app has asked for the board to be unplugged, which it does for one test after another.
+POLL_REPLUG_S = 2
 SCREEN_EVERY_S = 20
 # The guest's output is pulled while --auto-qa runs (its report.json is rewritten after
 # every test), so a VM that dies mid-run still leaves everything recorded until then.
@@ -225,6 +228,7 @@ class Run:
             screens = Screens(tdir / "vm-screens")  # timestamps count from the session being ready
             guest = sess.guest
             output = OutputPull(guest, platform, tdir)
+            unplugger = None if sess.unplug is None else Unplugger(guest, platform, sess.unplug)
             app_started = False
             stopped_while = None
             try:
@@ -246,9 +250,11 @@ class Run:
 
                     argv = auto_qa_argv(installed.labrador, platform.abs_path("out"), self.request)
                     (logs / "auto-qa.argv").write_text(json.dumps(argv) + "\n")
+                    if unplugger is not None:
+                        unplugger.offer()
                     platform.start_auto_qa(guest, argv)
                     app_started = True
-                    outcome, exit_code, last_progress = self._watch(target, sess, screens, live, output)
+                    outcome, exit_code, last_progress = self._watch(target, sess, screens, live, output, unplugger)
             except RunStopped:
                 stopped_while = live.phase
                 log(f"{target.id}: stopped on request while {stopped_while}")
@@ -299,7 +305,7 @@ class Run:
         return AUTO_QA_TIMEOUT_S * self.request.repeat
 
     def _watch(self, target: Target, sess: Session, screens: "Screens", live: LiveReport,
-               output: "OutputPull") -> tuple[str, int | None, str]:
+               output: "OutputPull", unplugger: Unplugger | None) -> tuple[str, int | None, str]:
         """Follow --auto-qa until it exits. Returns (outcome, exit code, last progress line), the
         outcome being "exited" (with its code), "never started", "stalled" or "timed out"."""
         platform = target.platform
@@ -349,7 +355,9 @@ class Run:
                 log(f"{target.id}: --auto-qa timed out; stopping it")
                 platform.stop_auto_qa(guest)
                 return "timed out", None, last_tail
-            time.sleep(POLL_S)
+            if unplugger is not None:
+                unplugger.serve()
+            time.sleep(POLL_REPLUG_S if unplugger is not None and unplugger.served else POLL_S)
 
 
 def auto_qa_argv(labrador: str, out_dir: str, request: RunRequest) -> list[str]:

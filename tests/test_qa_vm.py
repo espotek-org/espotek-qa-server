@@ -103,3 +103,85 @@ def test_only_whoever_started_a_vm_can_stop_it(root, monkeypatch, capsys):
     assert stopped == []
     qa_vm.ctl(f"stop linux {session}")
     assert stopped == ["qa-vm@linux.service"]
+
+
+# --- the relay ----------------------------------------------------------------------------------
+
+@pytest.fixture
+def bus(root, monkeypatch):
+    """A running session, a relay and a board that enumerates again whenever it gets its power back."""
+    devices = root / "usb"
+    devices.mkdir()
+    (devices / "1-0:1.0").mkdir()  # an interface, which has no ids
+
+    def plug(devnum, product="ba94"):
+        d = devices / "1-10"
+        d.mkdir(exist_ok=True)
+        for name, text in (("idVendor", "03eb"), ("idProduct", product), ("devnum", devnum)):
+            (d / name).write_text(f"{text}\n")
+    plug(30)
+    switched = []
+
+    def switch(on):
+        switched.append(on)
+        if not on:
+            plug(30 + len(switched))
+    monkeypatch.setitem(sys.modules, "relay", type("relay", (), {"switch": staticmethod(switch)}))
+    for name, value in (("USB_DEVICES", devices), ("RUNTIME", root / "runtime"), ("LOCK", root / "lock"),
+                        ("RELAY_FITTED", root / "relay-fitted"), ("BOARD_BACK_S", 0.1)):
+        monkeypatch.setattr(qa_vm, name, value)
+    (root / "relay-fitted").touch()
+    (root / "runtime").mkdir()
+    (root / "runtime" / "linux.env").write_text("MODE=run\nSESSION=abc123\n")
+    monkeypatch.setattr(qa_vm, "running", lambda: ["linux"])
+    started = []
+
+    def run(argv, **kwargs):
+        started.append(argv)
+        env = dict(line.split("=") for line in (root / "runtime" / "unplug.env").read_text().splitlines())
+        qa_vm.cut(*(int(env[k]) for k in ("OFF_MS", "ON_MS", "TIMES")))
+        return qa_vm.subprocess.CompletedProcess(argv, 0, "", "")
+    monkeypatch.setattr(qa_vm.subprocess, "run", run)
+    return type("Bus", (), {"plug": staticmethod(plug), "switched": switched, "started": started, "root": root})
+
+
+def test_an_unplug_cuts_the_power_and_gives_it_back(bus):
+    qa_vm.ctl("unplug linux abc123 50 0 3")
+    assert bus.switched == [True, False] * 3 and bus.started == [["systemctl", "start", "qa-unplug.service"]]
+
+
+@pytest.mark.parametrize("request_line", [
+    "unplug linux guess 50 0 1", "unplug windows10 abc123 50 0 1", "unplug linux abc123 49 0 1", "unplug linux abc123 10001 0 1",
+    "unplug linux abc123 50 0 0", "unplug linux abc123 50 0 11", "unplug linux abc123 9000 1000 4", "unplug linux abc123 -50 0 1",
+    "unplug linux abc123 1.5 0 1", "unplug linux abc123",
+])
+def test_no_power_is_cut_for_anybody_else_or_outside_the_limits(bus, request_line):
+    with pytest.raises(qa_vm.Refused):
+        qa_vm.ctl(request_line)
+    assert bus.switched == [] and bus.started == []
+
+
+def test_the_power_is_never_cut_during_a_firmware_flash(bus):
+    bus.plug(31, product="2fe4")
+    with pytest.raises(qa_vm.Refused, match="bootloader"):
+        qa_vm.ctl("unplug linux abc123 50 0 1")
+    with pytest.raises(qa_vm.Refused, match="bootloader"):  # and it is looked at again just before the switch
+        qa_vm.cut(50, 0, 1)
+    assert bus.switched == []
+
+
+def test_no_relay_no_unplug(bus):
+    (bus.root / "relay-fitted").unlink()
+    with pytest.raises(qa_vm.Refused, match="no relay"):
+        qa_vm.ctl("unplug linux abc123 50 0 1")
+
+
+def test_a_board_that_never_left_the_bus_was_not_unplugged(bus, monkeypatch):
+    monkeypatch.setitem(sys.modules, "relay", type("relay", (), {"switch": staticmethod(lambda on: None)}))
+    with pytest.raises(RuntimeError, match="never left the bus"):
+        qa_vm.cut(50, 0, 1)
+
+
+def test_the_power_comes_back_whatever_kills_the_unplug():
+    unit = (Path(qa_vm.__file__).parent / qa_vm.UNPLUG_UNIT).read_text().splitlines()
+    assert "ExecStopPost=/usr/local/lib/espotek-qa/relay.py off" in unit

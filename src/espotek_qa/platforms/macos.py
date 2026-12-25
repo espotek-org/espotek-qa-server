@@ -43,6 +43,12 @@ class MacPlatform:
     def mkdir_stage_cmd(self) -> str:
         return f"rm -rf ~/{STAGE} && mkdir -p ~/{STAGE}"
 
+    def mkdir_cmd(self, path: str) -> str:
+        return f"mkdir -p {shlex.quote(path)}"
+
+    def write_line_cmd(self, path: str, line: str) -> str:
+        return f"printf '%s\\n' {shlex.quote(line)} > {shlex.quote(path)}"
+
     def file_exists_cmd(self, path: str) -> str:
         return f"test -f {shlex.quote(path)}"
 

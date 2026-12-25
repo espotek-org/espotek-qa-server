@@ -340,6 +340,18 @@ labrador repo. The server depends only on this:
   instead: a queued run started in the moment between two commands (2026-12-25).
   A change to both the host and the controller always needs a pause: `qa pause`,
   `sudo host/setup.sh`, `qa-deploy`, `qa resume`.
+- **The board's 5 V goes through a USB relay** (Chris wired it, 2026-12-25), so software can
+  unplug it for real: `host/relay.py on` cuts the power, `off` gives it back. It is wired COM
+  and NC, so off, unplugged or without power itself means the board is powered. Cutting 5 V alone
+  takes the board off the bus in about 60 ms; it is back 0.36 s after its power is. The relay
+  stays as it was last switched and can't say how that is.
+  - The way to use it is `unplug` in `qa_vm.py`, which the runner calls when the app's replug
+    tests ask (`src/espotek_qa/unplug.py`), or `sess.unplug(off_ms, on_ms, times)` in a session
+    of your own. It takes the session number of whoever started the VM, refuses while the board
+    is in its bootloader, and gives the power back whatever happens to it.
+  - Switching `relay.py` by hand has none of those guards: only between `qa pause` and
+    `qa resume`, never during a firmware flash (the board would be left without firmware) or
+    somebody else's run, and always followed by `off`.
 - One test VM at a time, 4 vCPUs each. The hardware of each is the table in
   `host/qa_vm.py`, not the controller's config.
 - air is a test machine the owner treats as a burner, and so is its board:

@@ -48,6 +48,14 @@ class Platform(Protocol):
 
     def mkdir_stage_cmd(self) -> str: ...
 
+    def mkdir_cmd(self, path: str) -> str:
+        """Shell command that makes a directory, and those above it."""
+        ...
+
+    def write_line_cmd(self, path: str, line: str) -> str:
+        """Shell command that makes a file holding `line` and a newline."""
+        ...
+
     def file_exists_cmd(self, path: str) -> str:
         """Shell command that exits 0 iff the guest file exists."""
         ...
