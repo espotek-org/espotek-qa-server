@@ -42,7 +42,7 @@ id qactl >/dev/null 2>&1 || useradd --system --home-dir /var/lib/qactl --create-
 
 step "Control script, services and sandboxing"
 install -d -m 755 "$LIB" /etc/espotek-qa
-install -m 755 "$HERE/qa_vm.py" "$HERE/labrador_board.py" "$HERE/controller-poweroff" "$LIB/"
+install -m 755 "$HERE/qa_vm.py" "$HERE/labrador_board.py" "$HERE/relay.py" "$HERE/controller-poweroff" "$LIB/"
 install -m 644 "$HERE/qa-vm@.service" "$HERE/qa-board.service" "$HERE/qa-controller.service" /etc/systemd/system/
 printf 'nameserver 1.1.1.1\nnameserver 1.0.0.1\n' > /etc/espotek-qa/resolv.conf
 for p in qa-vm qa-controller; do
@@ -56,13 +56,16 @@ visudo -cqf "$new"
 install -m 440 "$new" /etc/sudoers.d/espotek-qa
 rm -f "$new"
 
-step "The board belongs to group labrador, and no guest gets virtualisation of its own"
+step "The board and its relay belong to group labrador, and no guest gets virtualisation of its own"
 cat > /etc/udev/rules.d/70-labrador-qa.rules <<'RULE'
 # Labrador (application, DFU bootloader, legacy): for qa-board.service, which lends it to the QA test VMs
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="ba94|2fe4|a000", MODE="0660", GROUP="labrador"
+# The USB relay that can cut its power (relay.py)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="5131", ATTRS{idProduct}=="2007", MODE="0660", GROUP="labrador"
 RULE
 udevadm control --reload
 udevadm trigger --subsystem-match=usb --attr-match=idVendor=03eb
+udevadm trigger --subsystem-match=hidraw
 echo 'options kvm_intel nested=0' > /etc/modprobe.d/espotek-qa.conf
 
 systemctl enable qa-board.service
