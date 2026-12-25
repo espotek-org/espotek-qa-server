@@ -29,6 +29,8 @@ GUEST_FILES = REPO_ROOT / "guest" / "windows"
 STAGE = "qa-run"
 HOME = r"C:\Users\qa"
 APP_DIR = r"C:\Program Files\EspoTek Labrador"
+START_MENU_SHORTCUT = (r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"
+                       r"\EspoTek Labrador Unified App*\EspoTek Labrador Unified App*.lnk")
 # Every ssh command starts a PowerShell, which a busy Windows guest can take minutes to answer.
 SLOW = 300
 
@@ -608,9 +610,11 @@ class WindowsTarget:
                 break
             time.sleep(5)
         checks.record("driver_bound", "Board (03eb:ba94) bound to a working driver after install", bound, after)
-        r = guest.run(r"Test-Path 'C:\ProgramData\Microsoft\Windows\Start Menu\Programs\EspoTek Labrador Unified App (Beta)'",
-                      timeout=SLOW)
-        checks.record("start_menu", "Start menu group created", r.stdout.strip() == "True")
+        # Named by the installer, which says "(Beta)" or not depending on the build.
+        r = guest.run(f"Get-ChildItem {ps_quote(START_MENU_SHORTCUT)} | ForEach-Object {{ $_.FullName }}", timeout=SLOW)
+        shortcuts = r.stdout.splitlines()
+        checks.record("start_menu", "One Start menu group created, with the app's shortcut in it", len(shortcuts) == 1,
+                      "\n".join(shortcuts))
         for dll in MESA_DLLS:
             guest.run(f"Copy-Item {ps_quote(win_join(r'C:\qa\mesa', dll))} {ps_quote(win_join(APP_DIR, dll))}",
                       timeout=SLOW)
