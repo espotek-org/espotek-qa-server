@@ -601,6 +601,37 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
+### Real unplugs with a relay: the app copes on Linux (2026-12-25)
+A relay in the 5 V wire of the board's USB lead (`host/relay.py`). Cutting 5 V
+alone is enough: the board leaves the bus 55 to 62 ms after the command, for cuts
+as short as 50 ms, and is a new device 0.36 s after its power returns.
+
+- Eight replug tests (group `replug` of `--auto-qa`) ran in the Linux VM with real
+  cuts. All eight passed on unified-app 2d31909 and on the prototype
+  `qa/slow-machines` (d3b54d4), which stops listing the USB devices while frames
+  arrive and notices an unplug by the stream ending. One run of each.
+- The app said that there was no board 0.03 to 0.4 s after the last frame, was
+  streaming again at most 0.7 s after the power was back, and never went 0.1 s
+  without drawing.
+- The tests can fail: with the app changed to do nothing on a second connection,
+  both inputs read flat after the replug. Leaving out only the gain and SG2 is
+  not caught, because the app sends the input mode again and librador sends the
+  gain and both generators with it.
+- Of five cuts of 0.4 s, 0.9 s apart, the host counted three new devices, and logged
+  "device descriptor read/64, error -71" once. The board came back every time.
+- A VM learns of an unplug from usb-redir, which reports the device gone. What a
+  real port does electrically, and how a real host's driver reports it, is not
+  tested by this.
+- With the relay in the lead the board's supply reads lower: 7.83 V where it was
+  8.25 V at the 10 V setting, 6.21 V where it was 6.27 V at 8 V.
+
+### The supply sags for 10 ms whenever its voltage is sent (2026-12-25)
+Above about 4.5 V. The app sends it again every second, and the firmware's request
+0xa3 restarts the converter from no duty (`TC_PSU.CCA = 0`). It clipped both
+generators' waves in the first replug captures. The `hw` tests never saw it: they
+set the supply once. The replug tests therefore judge 2 Vpp waves, which a sag
+doesn't reach, and judge the raised supply by the median of a wave's peaks.
+
 ## VMs under QEMU/KVM on Linux (2026-12-21)
 
 ### QEMU's own USB passthrough loses the board's frames whenever QEMU is busy (2026-12-21)
