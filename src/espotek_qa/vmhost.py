@@ -39,7 +39,8 @@ def _ssh(cfg: Config, *request: str, stdin=subprocess.DEVNULL, stdout=subprocess
 
 
 def status(cfg: Config) -> dict:
-    """{"running": {VM name: its session number}, "golden": {VM name: what its golden image was made from}}"""
+    """{"running": {VM name: its session number}, "golden": {VM name: what its golden image was made from},
+    "relay": whether the host can unplug the board}"""
     return json.loads(_ssh(cfg, "status"))
 
 
@@ -83,6 +84,12 @@ class Vm:
             raise RuntimeError(f"{self.name} wasn't started here, so it isn't ours to stop")
         log(f"{self.name}: powering off")
         _ssh(self.cfg, "stop", self.name, self.session_or_none)
+
+    def unplug(self, off_ms: int, on_ms: int, times: int) -> None:
+        """Cut the board's power. Returns once it has it back; the host sees to that whatever happens here."""
+        if self.session_or_none is None:
+            raise RuntimeError(f"{self.name} wasn't started here, so the board isn't ours to unplug")
+        _ssh(self.cfg, "unplug", self.name, self.session_or_none, str(off_ms), str(on_ms), str(times))
 
     def wait_exit(self, timeout: float) -> bool:
         deadline = time.monotonic() + timeout

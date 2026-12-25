@@ -7,7 +7,8 @@ Installed by host/setup.sh as /usr/local/lib/espotek-qa/qa_vm.py. It has two cal
   over ssh. Its key is limited to a forced command that runs `qa_vm.py ctl "$SSH_ORIGINAL_COMMAND"`
   as root through sudo, so what the controller can do on the host is the list of verbs in CTL
   below, on the VMs named in VMS, and nothing else. No verb takes a path or a QEMU option.
-- systemd, as the VM's own unprivileged user: `prepare` and `launch` from qa-vm@.service.
+- systemd: `prepare` and `launch` from qa-vm@.service, as the VM's own unprivileged user, and `cut`
+  from qa-unplug.service, as root.
 
 Every VM has a directory /var/lib/qa-vms/<name>:
 
@@ -53,6 +54,14 @@ SSH_PORT = 2240
 LOCK = Path("/run/qa-vm.lock")
 # Where qa-board.service (labrador_board.py) lends the board to the VM that connects.
 BOARD_SOCKET = Path("/run/qa-board/board.sock")
+# Made by hand on a host whose relay can cut the board's power (README.md). relay.py switches it.
+RELAY_FITTED = Path("/etc/espotek-qa/relay")
+UNPLUG_UNIT = "qa-unplug.service"
+UNPLUG_LIMITS = {"off_ms": (50, 10_000), "on_ms": (0, 10_000), "times": (1, 10)}
+UNPLUG_TOTAL_MS = 30_000
+USB_DEVICES = Path("/sys/bus/usb/devices")
+BOARD_APP, BOARD_DFU = ("03eb", "ba94"), ("03eb", "2fe4")
+BOARD_BACK_S = 5.0  # it enumerates within a second or so of getting its power
 SCREEN_SLICE = 128 << 10  # bytes of the screen read from QEMU at a time
 BUILD_FILES = ("source.img", "cd0.iso", "cd1.iso", "cd2.iso")
 
@@ -247,7 +256,8 @@ def mode_of(name: str) -> str:
 def ctl_status() -> None:
     print(json.dumps({"running": {n: started_with(n)["SESSION"] for n in running()},
                       "golden": {n: json.loads((vm_dir(n) / "golden.json").read_text())
-                                 for n in VMS if (vm_dir(n) / "golden.json").exists()}}))
+                                 for n in VMS if (vm_dir(n) / "golden.json").exists()},
+                      "relay": RELAY_FITTED.exists()}))
 
 
 def ctl_start(name: str) -> None:
@@ -259,6 +269,75 @@ def ctl_stop(name: str, session: str) -> None:
     if started_with(name)["SESSION"] != session:
         raise Refused(f"{name} is running for somebody else (session {session!r} isn't the one that started it)")
     systemctl("stop", unit(name))
+
+
+# --- the board's power -----------------------------------------------------------------------
+
+def board_devnum_or_none() -> int | None:
+    """The number the kernel gave the board when it last enumerated, new each time; None while it isn't on
+    the bus. Refuses while the board is in its bootloader: without power then, it is left with no firmware."""
+    found = []
+    for d in USB_DEVICES.iterdir():
+        try:
+            ids = ((d / "idVendor").read_text().strip(), (d / "idProduct").read_text().strip())
+            devnum = int((d / "devnum").read_text())
+        except OSError:  # an interface, or a device that has just left
+            continue
+        if ids == BOARD_DFU:
+            raise Refused("the board is in its bootloader, so its firmware may be being written")
+        if ids == BOARD_APP:
+            found.append(devnum)
+    if len(found) > 1:
+        raise Refused(f"there are {len(found)} boards, and the relay is on one of them")
+    return found[0] if found else None
+
+
+def ctl_unplug(name: str, session: str, off_ms: str, on_ms: str, times: str) -> None:
+    """Cut the board's power `times` times, for off_ms each, with on_ms after each but the last."""
+    if started_with(name)["SESSION"] != session or name not in running():
+        raise Refused(f"{name} isn't running for you (session {session!r})")
+    values = dict(zip(UNPLUG_LIMITS, (off_ms, on_ms, times)))
+    for what, (low, high) in UNPLUG_LIMITS.items():
+        if not values[what].isdecimal() or not low <= int(values[what]) <= high:
+            raise Refused(f"{what} is a whole number from {low} to {high}, not {values[what]!r}")
+    if (int(off_ms) + int(on_ms)) * int(times) > UNPLUG_TOTAL_MS:
+        raise Refused(f"that is over {UNPLUG_TOTAL_MS // 1000} s in all")
+    if not RELAY_FITTED.exists():
+        raise Refused("this host has no relay")
+    if board_devnum_or_none() is None:
+        raise Refused("the board isn't on the bus")
+    (RUNTIME / "unplug.env").write_text("".join(f"{k.upper()}={v}\n" for k, v in values.items()))
+    # In a unit of its own, because systemd gives the board its power back whatever becomes of the
+    # script that took it: the relay stays as it was last switched.
+    r = subprocess.run(["systemctl", "start", UNPLUG_UNIT], capture_output=True, text=True)
+    if r.returncode != 0:
+        said = subprocess.run(["journalctl", "-u", UNPLUG_UNIT, "-n", "5", "-o", "cat", "--no-pager"],
+                              check=True, capture_output=True, text=True).stdout
+        raise Refused(f"the unplug failed: {said.strip()}")
+
+
+def cut(off_ms: int, on_ms: int, times: int) -> None:
+    """As root, from qa-unplug.service, whose ExecStopPost switches the relay off again after this."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))  # -I leaves the script's directory out
+    from relay import switch
+
+    before = board_devnum_or_none()
+    for i in range(times):
+        board_devnum_or_none()  # refuses if a flash has begun meanwhile
+        switch(True)
+        try:
+            time.sleep(off_ms / 1000)
+        finally:
+            switch(False)
+        if i < times - 1:
+            time.sleep(on_ms / 1000)
+    deadline = time.monotonic() + BOARD_BACK_S
+    while (now := board_devnum_or_none()) is None or now == before:
+        if time.monotonic() > deadline:
+            raise RuntimeError("the board didn't come back on the bus" if now is None else
+                               "the relay was switched, but the board never left the bus")
+        time.sleep(0.02)
+    print(f"cut the board's power {times} x {off_ms} ms; it was device {before} and is {now}")
 
 
 class Qmp:
@@ -426,6 +505,7 @@ CTL = {
     "status": (ctl_status, 0),
     "start": (ctl_start, 1),
     "stop": (ctl_stop, 2),
+    "unplug": (ctl_unplug, 5),
     "screendump": (ctl_screendump, 1),
     "log": (ctl_log, 2),
     "build-new": (ctl_build_new, 1),
@@ -435,8 +515,8 @@ CTL = {
     "build-start": (ctl_build_start, 1),
     "build-seal": (ctl_build_seal, 1),
 }
-# These change which VMs run or what they start from, so one at a time. The others only read.
-EXCLUSIVE = {"start", "stop", "build-new", "build-put", "build-disk", "build-drop", "build-start", "build-seal"}
+# These change which VMs run, what they start from or the board, so one at a time. The others only read.
+EXCLUSIVE = {"start", "stop", "unplug", "build-new", "build-put", "build-disk", "build-drop", "build-start", "build-seal"}
 
 
 def ctl(request: str) -> None:
@@ -473,8 +553,11 @@ def main() -> None:
         else:
             args = argv(name, mode)
             os.execvp(args[0], args)
+    elif len(sys.argv) == 5 and sys.argv[1] == "cut":
+        cut(*map(int, sys.argv[2:]))
     else:
-        sys.exit("usage: qa_vm.py ctl '<request>' | prepare <vm> <mode> | launch <vm> <mode>")
+        sys.exit("usage: qa_vm.py ctl '<request>' | prepare <vm> <mode> | launch <vm> <mode> | "
+                 "cut <off ms> <on ms> <times>")
 
 
 if __name__ == "__main__":

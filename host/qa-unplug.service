@@ -1,0 +1,12 @@
+# Takes the board's power away for a moment (qa_vm.py, `unplug`), and gives it back however that ends.
+# The relay stays as it was last switched, so ExecStopPost, which systemd runs even after a kill or a
+# timeout, is what guarantees it.
+[Unit]
+Description=Unplug the Labrador board and plug it back in
+
+[Service]
+Type=oneshot
+EnvironmentFile=/run/qa-vm/unplug.env
+ExecStart=/usr/local/lib/espotek-qa/qa_vm.py cut ${OFF_MS} ${ON_MS} ${TIMES}
+ExecStopPost=/usr/local/lib/espotek-qa/relay.py off
+TimeoutStartSec=45

@@ -250,6 +250,12 @@ class WindowsPlatform:
         p = ps_quote(self.abs_path())
         return f"if (Test-Path {p}) {{ Remove-Item -Recurse -Force {p} }}; New-Item -ItemType Directory {p} | Out-Null"
 
+    def mkdir_cmd(self, path: str) -> str:
+        return f"New-Item -ItemType Directory -Force {ps_quote(path)} | Out-Null"
+
+    def write_line_cmd(self, path: str, line: str) -> str:
+        return f"[IO.File]::WriteAllText({ps_quote(path)}, {ps_quote(line)} + [char]10)"
+
     def file_exists_cmd(self, path: str) -> str:
         return f"if (Test-Path -PathType Leaf {ps_quote(path)}) {{ exit 0 }} else {{ exit 1 }}"
 

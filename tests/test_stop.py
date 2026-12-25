@@ -126,7 +126,7 @@ class FakePlatform:
     def session(self, cfg, logs: Path):
         self.events.append("session up")
         try:
-            yield Session(guest=self.guest, alive=lambda: True, screendump=lambda path: None)
+            yield Session(guest=self.guest, alive=lambda: True, screendump=lambda path: None, unplug=None)
         finally:
             self.events.append("teardown")
             self.on_teardown()

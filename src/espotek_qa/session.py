@@ -12,7 +12,7 @@ from typing import Callable
 from . import stop
 from .config import Config
 from .guest import Guest
-from .vmhost import one_vm
+from .vmhost import one_vm, status
 
 
 @dataclass
@@ -20,6 +20,8 @@ class Session:
     guest: Guest
     alive: Callable[[], bool]
     screendump: Callable[[Path], None]  # the VM's whole display, captured on the host
+    # cuts the board's power: ms off, ms on after it, how many times; None: the host has no relay
+    unplug: Callable[[int, int, int], None] | None
 
 
 @contextmanager
@@ -34,7 +36,8 @@ def vm_session(cfg: Config, platform, logs: Path) -> Iterator[Session]:
             guest = platform.guest(vm)
             guest.wait_ssh(platform.boot_timeout_s, alive=vm.running)
             platform.wait_ready(guest)
-            yield Session(guest=guest, alive=vm.running, screendump=vm.screendump)
+            yield Session(guest=guest, alive=vm.running, screendump=vm.screendump,
+                          unplug=vm.unplug if status(cfg)["relay"] else None)
         finally:
             if vm.running():
                 vm.stop()
