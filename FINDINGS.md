@@ -6,6 +6,89 @@ done about it.
 
 ## The Labrador and the app
 
+### Two firmware faults that a bulk stream start could leave behind (2026-12-26)
+`hw.transport.bulk.restarts_831hz` failed twice on release 2d31909, in two
+ways: CH1 flat at 2.943 V (run 20261225-042259-2d31909), and 24 of 64 frames
+corrupt with both inputs reading about 911 Hz (run 20261225-052214-2d31909).
+They are separate faults, both in the board's firmware (0x0015). Neither needs
+QEMU, usb-redir or librador: a small libusb program that starts the stream
+again and again and checks every frame shows both, the second one straight on
+the host without a VM.
+
+**An input stuck at 28.** The DMA controller has one temporary register for all
+its 16- and 24-bit registers (XMEGA AU manual, 3.11). It holds the bytes of an
+address until the last one is written, and reading any channel's TRFCNT puts
+that count's high byte in it. A mode's set-up wrote the source addresses with
+interrupts on, and the SOF interrupt reads TRFCNT every millisecond. Between
+two bytes it turned 0x0224 (ADCA.CH0.RESL) or 0x0234 (ADCA.CH2.RESL) into
+0x0201, which is ADCA.CTRLB: a steady 28. The 0x01 is the high byte of 375.
+- Caught live twice in 878 starts in the Linux VM: CH2 stuck until the stream
+  ended, its channel's source address read back as 0x0201.
+- Forced, by reading TRFCNT between the two writes: on CH2's channel every
+  start has CH2 flat. On CH1's every start has CH1 at 28, CH2 nearly flat and
+  the same two frames repeating with good checksums, which is the capture of
+  the failed run. CH1's channel no longer reads the ADC's result, and the
+  frames stop being refilled.
+- It explains the 2026-11-29 entry below (same value, same address), whose
+  cause was given as the
+  channel's interrupt running during the set-up. A counter for that found it
+  once in about 16,500 set-ups, with no wrong address. 0x000E's change to the
+  reset didn't touch this gap. That entry's round 598, where SG2 stopped at a
+  steady level, would fit a generator channel's address going wrong the same
+  way; nobody has checked that.
+
+**Frames torn for up to hundreds of milliseconds.** The firmware reads a timer
+at every SOF to keep its clock in step with the USB frame. One reading more
+than 42 us out made it search for its clock settings again. The reading is
+taken when the SOF handler gets to run, so another USB request in progress is
+enough: many of the readings recorded at a loss were about 13,100 with the next
+one, a frame later, at 11,900 (12,000 is right, 11,000 to 13,000 allowed). The
+search moved a clock that was right, and the acquisition drifted back and forth
+against the frame. In the two starts looked at closely the frames are torn from
+where it had drifted 79 of the 375 samples until it came back: bad checksums,
+nothing dropped.
+- Without the change 2 starts in about 3,700 tore frames after the first 12.
+  The suite's 60 iterations had it in 3 sessions of 540 (41, 108 and 387
+  frames), of which one overlapped the judged window.
+- The stored-calibration read (0xad), which switches the board to a slower
+  clock while it runs, isn't needed for it: 12 of 304 starts without that read
+  lost the clock and 20 of 304 with it.
+- Why 0x0016 tore frames more often than 0x0015 (below) isn't known.
+
+**Fix** (Labrador PR #545, as firmware 0x0018 together with the supply
+fix; tested alone as 0x0017 on QA branch `qa/bulk-restarts`, never released):
+the set-ups write their channels with interrupts off, and the clock counts as
+lost after 30 readings out of range in a row. No RAM added.
+
+| Measured | Without the change | With it |
+|---|---|---|
+| Set-ups timed to land on the SOF, wrong source addresses | 135 of 18,271 | 0 of 21,189 |
+| Starts that lost the clock | about 240 of 3,700 | 0 of about 4,500 |
+| Starts with frames torn after the first 12 | 2 of about 3,700 | 0 of about 4,500 |
+| Furthest drift against the USB frame in a start | over 79 samples | 17 samples, but for the one start below |
+| Windows 11 VM, bulk sessions with 20 or more torn frames | 1 of 360 on 0x0015, 10 of 360 on 0x0016 (the supply fix alone) | 0 of 360 on 0x0018 (that and this) |
+
+- The Windows runs are 20261226-084302-4922e18, 20261226-075120-bd4ec5c and
+  20261226-090107-bafcaf7.
+- The full suite passed on all five targets with this change alone (run
+  20261226-052454-8e9dfb2). With the supply fix as well (run
+  20261226-091848-bafcaf7) it had one error, an iso6 stream on windows11 that
+  gave no samples for 2 s at 10:09:56 UTC. The host was then short of memory
+  under trial builds (09:47 to 10:36, worst from about 10:04 to 10:18; see
+  "Beside builds the host swapped the test VM out" below). The
+  suite passed on windows11 when repeated (run 20261226-113044-bafcaf7). Runs
+  without this change have had the same error since at least 10 December, that
+  test among them on the 12th. The Windows comparison above ended at 09:17,
+  before those builds began.
+- In a log the two kinds of loss look different: this fault gives bad checksums
+  and next to nothing dropped, a host stall drops frames (about 2,048 at once
+  in a Windows VM).
+- One start in about 4,500 with the clock change began 118 samples out of step
+  and stayed there, with no frame torn. It was in a test that restarts far
+  faster than librador does. Not explained.
+- Native runs up to 13:00 UTC on 25 December were on kernel 7.0.0-30, the rest
+  on 7.0.0-56. The clock was lost at about the same rate on both.
+
 ### On Linux a firmware update can start erasing before the bootloader can be opened (2026-11-29)
 linux-appimage failed its firmware round trip in run 20261128-175631-a45fcc0:
 the first flash (to the old 0x0007) went through, the second, back to the
@@ -85,6 +168,8 @@ and the next session (iso1) was normal. Seen once in 158 runs of that test.
   that enables channel 1's interrupt runs its handler at once, and the
   handler enables the channel before its source address has been written.
   That is why only CH2 shows it.
+- (2026-12-26: the cause below is not the one; see the entry on two firmware
+  faults above.)
 - Not derived: why the capture above stayed wrong through the mode sets
   that follow in the same session start, when the 17 short-lived cases all
   cleared at the first of them.
