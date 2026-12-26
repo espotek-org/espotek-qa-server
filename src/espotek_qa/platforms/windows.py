@@ -30,7 +30,7 @@ STAGE = "qa-run"
 HOME = r"C:\Users\qa"
 APP_DIR = r"C:\Program Files\EspoTek Labrador"
 START_MENU_SHORTCUT = (r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs"
-                       r"\EspoTek Labrador Unified App*\EspoTek Labrador Unified App*.lnk")
+                       r"\EspoTek Labrador*\EspoTek Labrador*.lnk")
 # Every ssh command starts a PowerShell, which a busy Windows guest can take minutes to answer.
 SLOW = 300
 
@@ -616,7 +616,7 @@ class WindowsTarget:
                 break
             time.sleep(5)
         checks.record("driver_bound", "Board (03eb:ba94) bound to a working driver after install", bound, after)
-        # Named by the installer, which says "(Beta)" or not depending on the build.
+        # Named by the installer: "EspoTek Labrador", with "Unified App" after it in builds before Labrador #546.
         r = guest.run(f"Get-ChildItem {ps_quote(START_MENU_SHORTCUT)} | ForEach-Object {{ $_.FullName }}", timeout=SLOW)
         shortcuts = r.stdout.splitlines()
         checks.record("start_menu", "One Start menu group created, with the app's shortcut in it", len(shortcuts) == 1,
