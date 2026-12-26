@@ -170,7 +170,7 @@ it to `bootstrap.sh` on the new one, and stop the tunnel on the old one. The hos
 ## Day-to-day commands (on the controller)
 
 ```sh
-qa run                        # test the current unified-continuous release now
+qa run                        # test the current continuous release now
 qa run --targets linux-deb    # just some targets (qa run --help lists them)
 qa run --qa-release qa/<name> # test a branch's QA release (see below) instead of the published release
 qa run --level quick          # a partial run: the app's quick level (a few minutes, the 831 Hz battery)

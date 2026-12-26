@@ -185,7 +185,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
     return tmp_path
 
 
-RELEASE = Release("espotek-org/labrador", "unified-continuous", "n", "d" * 40, "p",
+RELEASE = Release("espotek-org/labrador", "continuous", "n", "d" * 40, "p",
                   {"a": Asset("a", 1, "aa", "t", "u")})
 
 

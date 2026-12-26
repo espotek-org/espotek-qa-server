@@ -1,8 +1,8 @@
 # espotek-qa-server
 
 Automatic release QA for the **EspoTek Labrador Unified App** (`Unified_App/` in
-`espotek-org/labrador`, released under the rolling `unified-continuous` tag).
-The old Qt app (`Desktop_Interface/`) is out of scope.
+`espotek-org/labrador`, released under the rolling `continuous` tag).
+The old Qt app (`.deprecated/Desktop_Interface/`) is out of scope.
 
 The goal is a repo you can clone onto a spare Intel PC running Linux, follow
 README.md, and end up with a new QA tester: a machine with a real Labrador board attached that
@@ -141,7 +141,7 @@ the next batch of new tests; that must not happen again.
 ## How a run works
 
 1. `qa poll` (a systemd timer, every 15 min) asks the GitHub API for the
-   `unified-continuous` release. When its target commit or asset hashes
+   `continuous` release. When its target commit or asset hashes
    differ from the last tested release, it tests it with the default request.
    A run can also come from `qa run` by hand or from the queue (`qa dispatch`,
    below). Every run is described by a `RunRequest` (`request.py`): the source
@@ -429,7 +429,7 @@ labrador repo. The server depends only on this:
   otherwise picks its D3D12 driver, on which labrador.exe exits with 0x80070057.
 
 ### The Unified App and its releases
-- `unified-continuous` assets: `Labrador-for-macOS.dmg` (signed + notarized,
+- `continuous` assets: `Labrador-for-macOS.dmg` (signed + notarized,
   universal), `Labrador-for-Windows.exe` (Inno installer; `/VERYSILENT
   /SUPPRESSMSGBOXES /NORESTART`; installs WinUSB/libusb driver packages via
   dpinst), `Labrador-for-Linux-x86_64.AppImage` and `.deb` (+ arm64 and an
@@ -481,7 +481,7 @@ All in the controller, as systemd units that bootstrap.sh writes:
   builds and signs every platform with the release's own per-platform
   workflows and keeps the results as the run's `asset-*` artifacts, publishing
   nothing; `continuous.yml` runs it and then publishes those artifacts as
-  `unified-continuous`. It runs on any push to a `qa/**` branch, so a branch
+  `continuous`. It runs on any push to a `qa/**` branch, so a branch
   is tested before merging by pushing it as `qa/<name>` and then running
   `qa run --qa-release qa/<name>` on the tester. Only the main repo's CI has
   the signing secrets (repository secrets, readable by a workflow on any
@@ -501,7 +501,7 @@ All in the controller, as systemd units that bootstrap.sh writes:
   firmware go through bot PRs (the bot may write the PR opener, since it's
   clearly from the bot); changes that only touch the QA tester code
   (`src/autoqa`, its docs and the labrador-qa skill), and release and CI
-  workflow changes, need no review and are pushed to `unified-app` under the
+  workflow changes, need no review and are pushed to `master` under the
   owner's name from the owner's Mac.
 - Since 2026-12-03 an autonomous copy of the bot runs on a VM of the owner's,
   watches espotek-org and the results site, and tests trusted pull requests
