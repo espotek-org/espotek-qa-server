@@ -22,6 +22,8 @@ RuntimeDirectoryMode=0700
 CPUSchedulingPolicy=fifo
 CPUSchedulingPriority=20
 CPUSchedulingResetOnFork=yes
+# For QEMU's mem-lock (qa_vm.py): a test VM's memory is never swapped out.
+LimitMEMLOCK=infinity
 # The tests stream from the board in real time, so a test VM goes before everything else on the
 # host but the board's own service.
 CPUWeight=1000
