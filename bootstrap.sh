@@ -238,9 +238,15 @@ step "Done"
 missing=$(/usr/local/bin/qa platforms --missing | tr '\n' ' ')
 [ -z "$missing" ] || echo "still without a golden image: $missing(qa vm build <platform>)"
 if systemctl is-enabled --quiet espotek-qa-poll.timer; then
-  # Start the dispatcher once with the code just deployed, so that it brings the queue it keeps up
-  # to date before the site reads it. One that is already running is left alone.
-  sudo systemctl start espotek-qa-dispatch.service
+  # Restart the dispatcher, so that the code just deployed runs the queue. With requests waiting it
+  # never exits by itself: on 26 December 2026 one from before a deploy was still in charge after it.
+  # It has no run going (this script waited for that, and holds the hold lock), but needs a moment to
+  # record how the last one ended.
+  for _ in $(seq 1 15); do
+    grep -qs '"status": "running"' "$QA_HOME/state/queue.json" || break
+    sleep 1
+  done
+  sudo systemctl restart espotek-qa-dispatch.service
 else
   echo "nothing starts runs yet. Once a run by hand passes:"
   echo "  sudo systemctl enable --now espotek-qa-poll.timer espotek-qa-dispatch.path espotek-qa-dispatch.service"
