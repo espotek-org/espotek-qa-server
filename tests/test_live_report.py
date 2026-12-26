@@ -30,7 +30,7 @@ class FakeTarget:
 def run(tmp_path: Path, monkeypatch) -> Run:
     monkeypatch.setattr(runner, "PATHS", Paths(tmp_path))
     (tmp_path / "results.noindex").mkdir()
-    release = Release("espotek-org/labrador", "unified-continuous", "n", "d" * 40, "2026-11-28T05:07:59Z",
+    release = Release("espotek-org/labrador", "continuous", "n", "d" * 40, "2026-11-28T05:07:59Z",
                       {"Labrador-for-Windows.exe": Asset("Labrador-for-Windows.exe", 1, "aa", "t", "u")})
     return Run(None, RunRequest(Source("release", None)), release, [FakeTarget()])
 

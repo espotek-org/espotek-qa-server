@@ -3,7 +3,7 @@
 
 [release]
 repo = "espotek-org/labrador"
-tag = "unified-continuous"
+tag = "continuous"
 
 [board]
 lock = "/srv/espotek-qa/state/board.lock"
