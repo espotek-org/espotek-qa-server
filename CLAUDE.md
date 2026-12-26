@@ -269,8 +269,9 @@ the next batch of new tests; that must not happen again.
    the item fails with a message saying so. Normal runs have only the
    runner's own limits. A queue recorded before priorities existed has its
    items made normal by a one-time, logged migration when the dispatcher
-   loads it, and bootstrap.sh starts the dispatcher once per deploy so that
-   this happens before the site reads the queue.
+   loads it, and bootstrap.sh restarts the dispatcher at every deploy, so that
+   this happens before the site reads the queue and the code just deployed is
+   what runs it.
 
 ## The --auto-qa contract (implemented in espotek-org/labrador)
 
@@ -643,7 +644,9 @@ https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
   `master` or that the owner didn't approve, checks it out clean and runs `./bootstrap.sh` from
   it. What it does goes to `logs/deploy.log`. Only code that is on GitHub's
   `master` goes out this way, and the key can do nothing else.
-- bootstrap.sh restarts the results site every time. A deploy goes before
+- bootstrap.sh restarts the results site and the dispatcher every time. A
+  dispatcher with requests waiting never exits by itself, so until 26 Dec 2026
+  the old code went on running the queue after a deploy. A deploy goes before
   the queue: bootstrap.sh holds the hold lock (`state/hold.lock`) from its
   first line to its last, so the dispatcher starts nothing meanwhile, and
   first waits for the run in progress to end, at most 75 minutes (longer
