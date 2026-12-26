@@ -22,8 +22,9 @@ has found a new release, until that release's run has ended; a `qa run` started 
 a deploy while it waits for the run in progress to end and replaces the app. Nothing starts either
 while the tester is paused for work by hand, until that pause ends or runs out (pause.py).
 
-A low-priority run has a hard wall-clock limit, spool.LOW_PRIORITY_LIMIT_S from the start of
-its `qa run`. Past it the dispatcher sends that `qa run` SIGTERM once, the clean stop path:
+A low-priority run has a hard wall-clock limit, spool.LOW_PRIORITY_LIMIT_S from when it has the
+run lock: a new release or a run by hand can take the tester just after it was started, and the
+time it waits for that isn't its own. Past it the dispatcher sends that `qa run` SIGTERM once, the clean stop path:
 the run tears its session down and records the run as stopped. If it is still running
 spool.LOW_PRIORITY_KILL_AFTER_S later, the dispatcher kills its whole process group (it was
 started in a session of its own), and the next run cleans up after it the way it does
@@ -80,7 +81,8 @@ class Dispatcher:
         self.migrate_priorities()
         self.child: subprocess.Popen | None = None
         self.child_item: dict | None = None
-        self.child_started = 0.0  # time.monotonic() when the child started
+        # time.monotonic() when the child was first seen to have the run lock, None until then
+        self.child_running_since: float | None = None
         # What the low-priority limit has done to the child: when it sent SIGTERM (None until
         # then), whether it killed the child's process group, and the message saying so.
         self.limit_stop_sent: float | None = None
@@ -273,12 +275,21 @@ class Dispatcher:
             self.child = subprocess.Popen(self.child_argv(request), stdin=subprocess.DEVNULL, stdout=out,
                                           stderr=err, start_new_session=True)
         self.child_item = item
-        self.child_started = time.monotonic()
+        self.child_running_since = None
         self.limit_stop_sent, self.limit_killed, self.limit_message = None, False, ""
         self.cancel_requested = False
         item.update(status="running", started_at=now_iso())
         log(f"queue {item['id']}: started qa run (pid {self.child.pid}, {item['priority']} priority): "
             f"{request.describe()}")
+
+    def child_has_the_tester(self) -> bool:
+        """Whether the child is past waiting for the run lock: then state/running.json names it."""
+        assert self.child is not None
+        try:
+            running = json.loads(self.paths.running.read_text())
+        except FileNotFoundError:  # no run has the lock, or the child has just finished
+            return False
+        return running["pid"] == self.child.pid
 
     def enforce_low_priority_limit(self) -> None:
         """Ask a low-priority run that has gone past its limit to stop, once, and kill its
@@ -289,7 +300,11 @@ class Dispatcher:
         if self.child_item["priority"] != "low":
             return
         now = time.monotonic()
-        if self.limit_stop_sent is None and now - self.child_started > self.low_limit_s:
+        if self.child_running_since is None:
+            if not self.child_has_the_tester():
+                return
+            self.child_running_since = now
+        if self.limit_stop_sent is None and now - self.child_running_since > self.low_limit_s:
             self.child.send_signal(signal.SIGTERM)
             self.limit_stop_sent = now
             self.limit_message = (f"exceeded the {duration(self.low_limit_s)} limit for low-priority runs "

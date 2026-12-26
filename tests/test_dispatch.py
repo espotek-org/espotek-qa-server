@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from espotek_qa import spool
+from espotek_qa import dispatch, spool
 from espotek_qa.config import Paths
 from espotek_qa.dispatch import STALE_TMP_S, Dispatcher
 from espotek_qa.locks import flock
@@ -429,6 +429,27 @@ def test_a_low_priority_run_is_asked_to_stop_at_its_limit(home: Path):
     assert (i["status"], i["result"]) == ("done", "stopped")
     assert i["message"] == "exceeded the 0.5 s limit for low-priority runs and was asked to stop"
     assert json.loads((home / "results.noindex" / i["run_id"] / "run.json").read_text())["result"] == "stopped"
+
+
+def test_the_time_a_low_priority_run_waits_for_the_tester_does_not_count(home: Path, monkeypatch):
+    # 27 December 2026: a poll took the run lock for a new release just after a low-priority run was
+    # started, which was then stopped after 50 minutes of waiting, without having tested anything.
+    d = limited(home, "wait", 0.5, 30)
+    spool.write(home / "requests", spool.Queue("a" * 16, request(), "low"))
+    with flock(home / "state" / "run.lock", "a new release"):
+        with monkeypatch.context() as m:
+            m.setattr(dispatch.locks, "is_held", lambda path: False)  # the poll took it a moment later
+            d.step()
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 1.2:
+            d.step()
+            time.sleep(0.02)
+        assert (item(d, "a" * 16)["status"], item(d, "a" * 16)["message"]) == ("running", "")
+    t0 = time.monotonic()
+    drive(d, lambda: item(d, "a" * 16)["status"] != "running")  # the tester is its own, and the limit counts
+    assert time.monotonic() - t0 > 0.5
+    assert (item(d, "a" * 16)["status"], item(d, "a" * 16)["result"]) == ("done", "stopped")
+    assert item(d, "a" * 16)["message"] == "exceeded the 0.5 s limit for low-priority runs and was asked to stop"
 
 
 def test_a_low_priority_run_that_does_not_stop_has_its_process_group_killed(home: Path):
