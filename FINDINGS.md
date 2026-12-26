@@ -601,6 +601,29 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
+### Beside builds the host swapped the test VM out, and QEMU waited up to 98 ms for it (2026-12-26)
+
+- From 25 Dec 23:53 to 26 Dec, Windows guests lost frames outside bulk in 3
+  runs, in about 3,000 board tests: 20261225-140529-4922e18 (`hw.noise`),
+  20261225-154201-4922e18 (`hw.sweep.f44527hz`) and 20261226-004851-4922e18
+  (`hw.noise.ch2`). The first was mostly torn frames (1,134 bad, 39 dropped).
+  The other two were dropped ones, 4,117 and 2,056, which is about two and one
+  of the 2,048-frame jumps that a stall of over 32 ms costs a Windows guest.
+- A bpftrace of QEMU's main thread and `qa-board` ran beside the tester for
+  7 hours. While three build VMs started (09:49 to 09:53 UTC, 317 pages a
+  second swapped out), the main thread waited more than 8 ms for its own
+  memory to be read back from swap about 60 times, up to 98 ms, and up to
+  81 ms for a lock. That run (20261226-091848-bafcaf7) passed on Windows 10
+  all the same.
+- So QEMU now runs with `-overcommit mem-lock=on-fault`: what it has touched
+  is never swapped out. Checked on the host in the unit's sandbox: 497 MB
+  locked with it, none without. Not yet tried in a QA run.
+- This doesn't explain all three. Nothing was in swap at the first (sar), and
+  hardly anything moved at the third (0.6 pages a second in). No frame was
+  dropped on Windows while the trace ran, so what stalled the third is open.
+- Kernel 7.0.0-56 replaced 7.0.0-30 just before all this, but the counts don't
+  accuse it: 0 losses in 1,230 board tests before, 3 in about 3,000 after.
+
 ### Real unplugs with a relay: the app copes on Linux (2026-12-25)
 A relay in the 5 V wire of the board's USB lead (`host/relay.py`). Cutting 5 V
 alone is enough: the board leaves the bus 55 to 62 ms after the command, for cuts

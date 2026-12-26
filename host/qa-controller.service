@@ -13,7 +13,7 @@ Group=vmqacontroller
 SupplementaryGroups=kvm
 WorkingDirectory=/var/lib/qa-controller
 ExecStart=/usr/bin/qemu-system-x86_64 -name qa-controller -no-user-config -nodefaults \
-  -machine q35,accel=kvm,vmport=off -cpu host,vmx=off -smp 2 -m 2048 \
+  -machine q35,accel=kvm,vmport=off -cpu host,vmx=off -smp 2 -m 1024 \
   -sandbox on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny \
   -drive file=/var/lib/qa-controller/disk.qcow2,format=qcow2,if=virtio,discard=unmap \
   -drive file=/var/lib/qa-controller/seed.img,format=raw,if=virtio,readonly=on \

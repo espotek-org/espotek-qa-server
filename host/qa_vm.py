@@ -151,6 +151,9 @@ def argv(name: str, mode: str) -> list[str]:
     args = [
         "qemu-system-x86_64", "-name", f"qa-{name}", "-no-user-config", "-nodefaults",
         "-machine", "q35,accel=kvm,vmport=off", *cpu_args(vm), "-m", str(vm.memory_mb),
+        # What QEMU has touched stays in memory. Beside builds the host swapped it out, and the main
+        # thread waited up to 98 ms for it to come back; past 32 ms a Windows guest loses 2 s of stream.
+        "-overcommit", "mem-lock=on-fault",
         "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
         *([] if vm.firmware == "bios" else
           ["-drive", f"if=pflash,format=raw,readonly=on,file={firmware}",
