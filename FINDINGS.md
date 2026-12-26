@@ -610,7 +610,14 @@ as short as 50 ms, and is a new device 0.36 s after its power returns.
   cuts. All eight passed on unified-app 2d31909 and on the prototype
   `qa/slow-machines` (d3b54d4), which stops listing the USB devices while frames
   arrive and notices an unplug by the stream ending. One run of each.
-- The app said that there was no board 0.03 to 0.4 s after the last frame, was
+- Then through the tester itself, on all five targets: 809 of 809 tests of the whole
+  suite with these in it (run 20261225-233455-f56ea44), and all of these on the
+  prototype (runs 20261225-120646-41a99db and 20261225-230512-1c5ea6b).
+- On Windows over iso1 and iso6 the app says so only after about 2.1 s, and its window
+  stands still for 1 to 2 s meanwhile. Over bulk, and on Linux and macOS, it doesn't.
+  Windows also goes on delivering the old stream's frames for about a second after a
+  cut, which a test must not take for the new stream.
+- On Linux the app said that there was no board 0.03 to 0.4 s after the last frame, was
   streaming again at most 0.7 s after the power was back, and never went 0.1 s
   without drawing.
 - The tests can fail: with the app changed to do nothing on a second connection,

@@ -106,8 +106,9 @@ class Paths:
 
     @property
     def paused(self) -> Path:
-        """{"reason", "since"} while somebody works on the tester by hand (`qa pause`). Unlike a
-        lock it stays between their commands and across a reboot, until `qa resume`. It is in the
+        """{"reason", "since", "until"} while somebody works on the tester by hand (`qa pause`).
+        Unlike a lock it stays between their commands and across a reboot, until `qa resume`. Past
+        its `until` it holds nothing up, and the next run removes it (pause.py). It is in the
         results directory so that the site can say why nothing starts."""
         return self.results / "paused.json"
 

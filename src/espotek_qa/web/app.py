@@ -28,6 +28,7 @@ from werkzeug.datastructures import MultiDict
 from werkzeug.utils import safe_join
 
 from .. import spool
+from ..pause import in_force
 from ..platforms.registry import TARGETS
 from ..request import LEVELS, MAX_REPEAT, RunRequest, Source, parse_tests
 
@@ -199,8 +200,10 @@ def create_app(results_dir: Path, spool_dir: Path, api_key: str) -> Flask:
                 + [(c.id, c.request, c.priority) for c in pending if isinstance(c, spool.Queue)])
 
     def status() -> dict:
-        paused = results_dir / "paused.json"  # `qa pause`: {"reason", "since"}
-        return {"running": running(), "queue": queue_view(), "paused": load("paused.json") if paused.exists() else None,
+        # `qa pause`: {"reason", "since", "until"}. One that has run out holds nothing up.
+        paused = load("paused.json") if (results_dir / "paused.json").exists() else None
+        return {"running": running(), "queue": queue_view(),
+                "paused": paused if paused is not None and in_force(paused) else None,
                 "pending": spool.pending_json(spool_dir)}
 
     known_ids: dict[tuple[str, str], list[str]] = {}

@@ -333,10 +333,14 @@ labrador repo. The server depends only on this:
   working by hand stopped a queued run's VM): starting one prints a session number,
   and `stop` needs it. `host/setup.sh` refuses while a test VM runs. Never go round either with
   `systemctl stop qa-vm@...`.
-- **Work on the tester by hand goes between `qa pause "<why>"` and `qa resume`**, on
-  the controller. The pause waits for what is running, then nothing starts from the
+- **Work on the tester by hand goes between `qa pause "<why>" --minutes <n>` and `qa resume`**,
+  on the controller. The pause waits for what is running, then nothing starts from the
   queue or for a new release until it is lifted, across commands and reboots; your
-  own runs need `qa run --while-paused`. Don't hold the lock files from a shell
+  own runs need `qa run --while-paused`. The minutes count from when the tester is yours, and
+  `qa extend <minutes>` gives you more. **Past them the queue carries on and may take the
+  board from you**, and the next run flashes the release's firmware over yours: an agent that
+  was cut off held the tester for seven hours (2026-12-26). Let the script that pauses also
+  resume, however it ends. Don't hold the lock files from a shell
   instead: a queued run started in the moment between two commands (2026-12-25).
   A change to both the host and the controller always needs a pause: `qa pause`,
   `sudo host/setup.sh`, `qa-deploy`, `qa resume`.
@@ -357,7 +361,7 @@ labrador repo. The server depends only on this:
 - air is a test machine the owner treats as a burner, and so is its board:
   flashing experimental firmware onto it is fine, as long as the release
   firmware goes back before a run. The run's board check only reflashes
-  firmware whose version number differs, so an experiment that keeps the
+  firmware whose version number differs (except after a pause that ran out), so an experiment that keeps the
   release's version must be flashed back by hand
   (`labrador-cli update-firmware --force`).
 

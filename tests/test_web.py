@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -29,9 +30,14 @@ def test_crawlers_are_asked_to_stay_out(client):
 
 def test_a_pause_is_shown_with_its_reason(client, results):
     assert "Paused for work" not in client.get("/").text
-    (results / "paused.json").write_text('{"reason": "new <b>host</b> version", "since": "2026-12-25T00:00:00+00:00"}')
+    paused = {"reason": "new <b>host</b> version", "since": "2026-12-25T00:00:00+00:00",
+              "until": "2126-12-25T00:00:00+00:00"}
+    (results / "paused.json").write_text(json.dumps(paused))
     page = client.get("/").text
     assert "Paused for work on the tester since 2026-12-25 00:00:00" in page and "new &lt;b&gt;host" in page
+    assert "until 2126-12-25 00:00:00" in page and client.get("/api/status").json["paused"] == paused
+    (results / "paused.json").write_text(json.dumps(paused | {"until": "2026-12-25T01:00:00+00:00"}))  # ran out
+    assert "Paused for work" not in client.get("/").text and client.get("/api/status").json["paused"] is None
 
 
 def test_files_cannot_escape_the_results_dir(client):

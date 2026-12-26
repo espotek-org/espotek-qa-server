@@ -111,7 +111,8 @@ def test_the_dispatchers_own_run_takes_no_hold(home: Path, calls: dict, monkeypa
 
 def test_a_paused_tester_tests_a_new_release_after_the_pause(home: Path, calls: dict, monkeypatch):
     monkeypatch.setattr(runner, "run_release", run_release_standin(home, calls))
-    (home / "results.noindex" / "paused.json").write_text('{"reason": "work", "since": "2026-12-25T00:00:00+00:00"}')
+    paused = {"reason": "work", "since": "2026-12-25T00:00:00+00:00", "until": "2126-12-25T00:00:00+00:00"}
+    (home / "results.noindex" / "paused.json").write_text(json.dumps(paused))
     assert poll() == 0
     assert calls["runs"] == [] and not (home / "state" / "last_tested.json").exists()
     with pytest.raises(SystemExit, match="paused since .*: work.*--while-paused"):
@@ -119,5 +120,17 @@ def test_a_paused_tester_tests_a_new_release_after_the_pause(home: Path, calls: 
         args.fn(args)
     args = cli.build_parser().parse_args(["run", "--while-paused"])
     assert args.fn(args) == 0 and len(calls["runs"]) == 1
-    (home / "results.noindex" / "paused.json").unlink()
+    (home / "results.noindex" / "paused.json").write_text(json.dumps(paused | {"until": "2026-12-25T01:00:00+00:00"}))
+    with pytest.raises(SystemExit, match="ran out at .*: work"):  # not yours any more
+        args.fn(args)
     assert poll() == 0 and len(calls["runs"]) == 2
+
+
+def test_a_pause_needs_a_time_limit(home: Path, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.build_parser().parse_args(["pause", "work"])
+    assert e.value.code == 2 and "--minutes" in capsys.readouterr().err
+    args = cli.build_parser().parse_args(["pause", "work", "--minutes", "1000"])
+    with pytest.raises(SystemExit) as e:
+        args.fn(args)
+    assert e.value.code == 2 and "`qa extend` gives it more" in capsys.readouterr().err
