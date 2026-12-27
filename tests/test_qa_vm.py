@@ -85,6 +85,17 @@ def test_the_units_make_what_the_script_and_the_sandbox_expect():
     assert f"CPUSchedulingPriority={priority + 1}" in (host / "qa-board.service").read_text().splitlines()
 
 
+def test_the_test_vm_and_the_board_share_the_slice_that_has_the_weight():
+    """A weight in the units themselves counts for nothing: there is no neighbour in the slice they get by default."""
+    host = Path(qa_vm.__file__).parent
+    for unit in ("qa-vm@.service", "qa-board.service"):
+        lines = (host / unit).read_text().splitlines()
+        assert "Slice=system-qa.slice" in lines
+        assert not [line for line in lines if line.startswith(("CPUWeight=", "IOWeight="))]
+    assert "CPUWeight=1000" in (host / "system-qa.slice").read_text().splitlines()
+    assert "system-qa.slice" in (host / "setup.sh").read_text()
+
+
 def test_only_whoever_started_a_vm_can_stop_it(root, monkeypatch, capsys):
     up, stopped = [], []
     monkeypatch.setattr(qa_vm, "RUNTIME", root / "runtime")
