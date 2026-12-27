@@ -163,7 +163,8 @@ the next batch of new tests; that must not happen again.
    rather than a file naming a pid because a lock goes with its process
    however that ends, so a killed poll or a reboot leaves nothing behind.
 2. `qa run` downloads the release assets (sha256-verified against GitHub's
-   digests) and tests each target in turn, holding the board lock
+   digests), all of them before the first target because a release published
+   during the run replaces them, and tests each target in turn, holding the board lock
    (`/srv/espotek-qa/state/board.lock`, an exclusive `flock(2)`), because only
    one consumer can own the board. Targets are
    `linux-deb`, `linux-appimage`, `linux-deb-i386`, `linux-appimage-i386`,
