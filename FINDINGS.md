@@ -688,6 +688,35 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
+### The Linux VM sometimes loses the board's stream for good, and the cause isn't known (2026-12-28)
+
+- **How to recognise it:** the target's `logs/serial.log` repeats "xhci_hcd
+  0000:00:03.0: ERROR Transfer event TRB DMA ptr not part of current TD" for
+  about a second, on every isochronous endpoint. No transfer comes back after
+  that. The tests report 0 samples, and the app makes no progress until the
+  runner stops it (`auto_qa.run`). It follows no build of the app: test that
+  target again.
+- 5 in 37 Linux targets that used the board from 26 Dec 21:00 UTC, none in the
+  77 before on this host. The five: 20261226-230549-11057e7 (linux-deb),
+  20261227-083926-4d4039d (linux-deb and linux-appimage),
+  20261227-100107-51297b0 (linux-deb), 20261227-152808-1acb658 (linux-appimage,
+  about a second before that run was stopped by hand).
+- Ruled out: a stall on the host (a trace showed nothing over 4 ms at the three
+  it covered on 27 Dec), builds (only the first ran beside any), deep CPU
+  sleep (it was blocked during the fifth), a restart of the host (the fifth came
+  after one), and the app's USB code (51297b0 lost the stream, and 8027df2, with
+  the same USB code, hasn't in 15 targets).
+- Two changes to the test VMs came in just before: locked memory (26 Dec) and
+  0.2 ms CPU turns (27 Dec 03:45 UTC; the first loss is older). The turns are
+  being compared: every other Linux target since 27 Dec 15:46 UTC runs with the
+  ordinary 2.8 ms. 7 targets of each so far, no loss in either, so nothing is
+  shown yet.
+- The app's hang afterwards is a fault of its own: stopping an isochronous
+  stream waits for transfers that never come, so its automatic USB reset
+  freezes the window. Made to happen on the board with a shim that swallows the
+  transfers, 4e5d30d froze for good; with c2c9b98 (not merged) it was back in
+  about 5 s.
+
 ### A burst of disk writes in Windows holds up QEMU's main thread, and beside builds the vCPUs wait (2026-12-27)
 
 - The loss left open below happened again with a trace running: run
