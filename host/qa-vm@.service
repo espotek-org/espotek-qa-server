@@ -24,10 +24,9 @@ CPUSchedulingPriority=20
 CPUSchedulingResetOnFork=yes
 # For QEMU's mem-lock (qa_vm.py): a test VM's memory is never swapped out.
 LimitMEMLOCK=infinity
-# The tests stream from the board in real time, so a test VM goes before everything else on the
-# host but the board's own service.
-CPUWeight=1000
-IOWeight=500
+# The tests stream from the board in real time, so a test VM goes before the host's other VMs and
+# services, but not before builds: see system-qa.slice.
+Slice=system-qa.slice
 TimeoutStopSec=20
 UMask=0077
 

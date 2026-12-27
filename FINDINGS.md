@@ -722,6 +722,21 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   minutes. It doesn't end them (longest 34 ms), so a test beside a build can
   still lose frames. Before blaming a build of the app for lost frames, look at
   whether one of these ran: `journalctl -u 'build-vm@*'`.
+- **How often, with builds one after another all the time** (run
+  20261227-061952-4e5d30d, with the disk and the short turns fixed): 3 losses in
+  8 rounds of 71 tests on Windows. All three are the 2,048-frame
+  skip: about 2,185 frames dropped, then the app restarts the stream. At each,
+  no single wait was over 14 ms, but the vCPUs waited 5 to 9 ms again and again.
+- **"The frequency of the test before, and no frame lost" is that same loss.** The
+  restart takes about as long as a test waits before it measures, so the
+  buffer still holds the old signal: 2,242 Hz where 829.6 was asked for, then
+  829.6 where 2,242 was. `logs/auto-qa.log` says `iso6: restarted all 112
+  transfers together` just before it. Three in 20,445 recorded waveform tests.
+- The test VM's CPU weight of 1000 never counted: it was alone in its slice.
+  `host/system-qa.slice` puts it before the host's other VMs and services.
+  Builds still go before it.
+- `multipathd`, which Ubuntu Server starts at a real-time priority, held a vCPU
+  up for 418 ms once and 88 ms once in the same run. `host/setup.sh` switches it off.
 
 ### Beside builds the host swapped the test VM out, and QEMU waited up to 98 ms for it (2026-12-26)
 
