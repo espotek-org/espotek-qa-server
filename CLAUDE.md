@@ -260,8 +260,9 @@ the next batch of new tests; that must not happen again.
    low one. The cap of 10 counts waiting normal requests only, waiting low
    ones have their own cap of 300 (`MAX_QUEUED_LOW`), and a request identical
    to any waiting one is refused whatever either's priority. A low-priority
-   run has a hard wall-clock limit of 50 minutes from the start of its
-   `qa run` (`LOW_PRIORITY_LIMIT_S` in `spool.py`): past it the dispatcher
+   run has a hard wall-clock limit of 50 minutes from when it has the run
+   lock (`LOW_PRIORITY_LIMIT_S` in `spool.py`; waiting for the lock doesn't
+   count, since 2026-12-27): past it the dispatcher
    sends it SIGTERM once and the item's message says it exceeded the limit
    (the run ends as `stopped` and the item as `done`, where a cancel would
    leave it `cancelled`); if it is still running 10 minutes later

@@ -688,6 +688,41 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
+### A burst of disk writes in Windows holds up QEMU's main thread, and beside builds the vCPUs wait (2026-12-27)
+
+- The loss left open below happened again with a trace running: run
+  20261226-212628-11057e7, windows11, `hw.gain.x4`, 2,059 of 2,211 frames.
+  Nothing was in swap's way and no build ran. QEMU's main thread worked for
+  40.9 ms without a break at 22:17:44 UTC, holding the lock every vCPU needs.
+  A Windows guest skips 2,048 frames after 32 ms.
+- What it works on, sampled every 0.5 ms once it had been busy for 4 ms, in
+  later runs: 288 of 324 samples were the disk. The guest had queued a burst of
+  writes, and `bdrv_find_conflicting_request` compared each with every other
+  one. (The 40.9 ms spell itself was before the sampling started.)
+- The emulated NVMe disk took 2,047 requests on each of up to 64 queues. With
+  `max_ioqpairs=2,mqes=15` a guest can have 30 waiting. Copying 3,949 files
+  (1.5 GB) with `robocopy /MT:64` inside Windows 10, two VMs of each in turn,
+  10 rounds each, no builds: spells over 8 ms went from 3 (longest 13.0 ms) to
+  none (longest 6.8), and the time spent past 4 ms from 60 ms to 10.5. A copy
+  took 22 s instead of 17.5. The worst without it was 25.3 ms, in an earlier VM.
+  `max_ioqpairs=1` doesn't boot: the firmware needs two queues.
+- One big file written in order (1.2 GB) never caused a spell, so it is no test
+  of this. Limiting the disk's bandwidth to 100 MB/s helped less (10.2 ms).
+- **Beside builds there is a second cause.** Builds have twice the CPU weight of
+  everything else since 26 Dec (owner: they never wait for QA). The main thread
+  has a real-time priority, but the vCPUs waited over 4 ms for a real CPU about
+  2,000 times a minute, up to 40 ms. In two runs beside constant builds, windows11
+  lost frames in two tests (20261227-000944-86315bc), and on linux-deb the
+  stream stopped in `hw.pause.beside_trigger` (20261226-230549-11057e7). **The
+  app then hung there until the runner stopped it 10 minutes later.** Why it hung
+  hasn't been looked at.
+- Giving the vCPU threads turns of 0.2 ms instead of 2.8 (`chrt --other
+  --sched-runtime`) makes the kernel run them sooner without giving them more
+  time: 670 such waits a minute instead of 1,983, switching every minute for 29
+  minutes. It doesn't end them (longest 34 ms), so a test beside a build can
+  still lose frames. Before blaming a build of the app for lost frames, look at
+  whether one of these ran: `journalctl -u 'build-vm@*'`.
+
 ### Beside builds the host swapped the test VM out, and QEMU waited up to 98 ms for it (2026-12-26)
 
 - From 25 Dec 23:53 to 26 Dec, Windows guests lost frames outside bulk in 3

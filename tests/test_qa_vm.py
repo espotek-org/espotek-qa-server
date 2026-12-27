@@ -91,6 +91,7 @@ def test_only_whoever_started_a_vm_can_stop_it(root, monkeypatch, capsys):
     monkeypatch.setattr(qa_vm, "LOCK", root / "lock")
     monkeypatch.setattr(qa_vm, "running", lambda: list(up))
     monkeypatch.setattr(qa_vm, "systemctl", lambda verb, unit: up.append("linux") if verb == "start" else stopped.append(unit))
+    monkeypatch.setattr(qa_vm, "short_turns", lambda qmp_socket: None)
     (root / "linux" / "golden.qcow2").touch()
     qa_vm.ctl("start linux")
     session = capsys.readouterr().out.strip()
@@ -185,3 +186,22 @@ def test_a_board_that_never_left_the_bus_was_not_unplugged(bus, monkeypatch):
 def test_the_power_comes_back_whatever_kills_the_unplug():
     unit = (Path(qa_vm.__file__).parent / qa_vm.UNPLUG_UNIT).read_text().splitlines()
     assert "ExecStopPost=/usr/local/lib/espotek-qa/relay.py off" in unit
+
+
+def test_the_guests_cpus_get_short_turns_once_qemu_is_up(tmp_path, monkeypatch):
+    ran, tries = [], []
+
+    class Qmp:
+        def __init__(self, path):
+            tries.append(path)
+            if len(tries) < 3:
+                raise FileNotFoundError(path)
+
+        def execute(self, command):
+            assert command == "query-cpus-fast"
+            return [{"cpu-index": 0, "thread-id": 71}, {"cpu-index": 1, "thread-id": 72}]
+
+    monkeypatch.setattr(qa_vm, "Qmp", Qmp)
+    monkeypatch.setattr(qa_vm.subprocess, "run", lambda argv, check: ran.append(argv))
+    qa_vm.short_turns(tmp_path / "qmp.sock")
+    assert ran == [["chrt", "--other", "--sched-runtime", "200000", "--pid", "0", tid] for tid in ("71", "72")]

@@ -62,6 +62,8 @@ UNPLUG_TOTAL_MS = 30_000
 USB_DEVICES = Path("/sys/bus/usb/devices")
 BOARD_APP, BOARD_DFU = ("03eb", "ba94"), ("03eb", "2fe4")
 BOARD_BACK_S = 5.0  # it enumerates within a second or so of getting its power
+TURN_NS = 200_000  # the kernel's own is 2.8 ms on this host
+QMP_UP_S = 15
 SCREEN_SLICE = 128 << 10  # bytes of the screen read from QEMU at a time
 BUILD_FILES = ("source.img", "cd0.iso", "cd1.iso", "cd2.iso")
 
@@ -179,8 +181,11 @@ def argv(name: str, mode: str) -> list[str]:
                  "-device", "ide-hd,bus=sata.2,drive=opencore"]
     # The disk boots first and the CDs after it: an empty disk falls through to the install CD, and
     # once Setup has written its boot files the disk wins.
+    # The NVMe disk takes 15 requests at a time on each of two queues (the firmware needs two), not 2047 on
+    # 64: QEMU's main thread compares every queued write with every other, and a burst of them held the
+    # USB clock up for 40 ms, which costs a Windows guest 2 s of stream (FINDINGS.md, 2026-12-27).
     args += ["-device", {"virtio": "virtio-blk-pci,drive=disk0,bootindex=1",
-                         "nvme": "nvme,drive=disk0,serial=qa0,bootindex=1",
+                         "nvme": "nvme,drive=disk0,serial=qa0,bootindex=1,max_ioqpairs=2,mqes=15",
                          "ide": "ide-hd,bus=sata.4,drive=disk0" + ("" if vm.family == "macos" else ",bootindex=1"),
                          }[vm.disk]]
     if mode == "build":
@@ -234,7 +239,24 @@ def start(name: str, mode: str) -> str:
     session = secrets.token_hex(8)
     (RUNTIME / f"{name}.env").write_text(f"MODE={mode}\nSESSION={session}\n")
     systemctl("start", unit(name))
+    short_turns(vm_dir(name) / mode / "qmp.sock")
     return session
+
+
+def short_turns(qmp_socket: Path) -> None:
+    """Give the guest's CPUs short turns on the host's: they get theirs sooner, and no more time in all.
+    Beside builds they waited over 4 ms for one 2,000 times a minute, and a third as often like this."""
+    deadline = time.monotonic() + QMP_UP_S
+    while True:
+        try:
+            qmp = Qmp(qmp_socket)
+            break
+        except (FileNotFoundError, ConnectionRefusedError):  # QEMU hasn't opened it yet
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.05)
+    for cpu in qmp.execute("query-cpus-fast"):
+        subprocess.run(["chrt", "--other", "--sched-runtime", str(TURN_NS), "--pid", "0", str(cpu["thread-id"])], check=True)
 
 
 def started_with(name: str) -> dict[str, str]:
