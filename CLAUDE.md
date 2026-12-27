@@ -313,8 +313,11 @@ labrador repo. The server depends only on this:
   FINDINGS.md dated before 2026-12-21 was measured. "air" and "the tester" in
   older entries mean that machine.
 - The board is plugged straight into it, looped back SG1→CH1 and SG2→CH2.
-- **The host runs nothing of ours but QEMU and `host/qa_vm.py`** (owner:
+- **On the host, the tester is only QEMU and `host/qa_vm.py`** (owner:
   "I want to host other stuff [...] and don't want to risk security breaks").
+  Since 2026-12-27 the owner's other services run on the host itself too, not
+  in a VM (owner's decision), so the fence below also keeps test VMs away from
+  those.
   The controller, a small VM, has the harness, the queue, the site, the tunnel
   and every secret. Test VMs are its siblings, not nested in it: nested KVM
   costs more here (no APICv), would put the board behind two layers of emulated
