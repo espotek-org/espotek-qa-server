@@ -705,7 +705,7 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   it covered on 27 Dec), builds (only the first ran beside any), deep CPU
   sleep (it was blocked during the fifth), a restart of the host (the fifth came
   after one), and the app's USB code (51297b0 lost the stream, and 8027df2, with
-  the same USB code, hasn't in 15 targets).
+  the same USB code, hasn't in 14 targets).
 - Two changes to the test VMs came in just before: locked memory (26 Dec) and
   0.2 ms CPU turns (27 Dec 03:45 UTC; the first loss is older). The turns are
   being compared: every other Linux target since 27 Dec 15:46 UTC runs with the
