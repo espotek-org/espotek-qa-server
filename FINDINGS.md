@@ -707,15 +707,17 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   after one), and the app's USB code (51297b0 lost the stream, and 8027df2, with
   the same USB code, hasn't in 14 targets).
 - Two changes to the test VMs came in just before: locked memory (26 Dec) and
-  0.2 ms CPU turns (27 Dec 03:45 UTC; the first loss is older). The turns are
-  being compared: every other Linux target since 27 Dec 15:46 UTC runs with the
-  ordinary 2.8 ms. 7 targets of each so far, no loss in either, so nothing is
-  shown yet.
+  0.2 ms CPU turns (27 Dec 03:45 UTC; the first loss is older). The turns were
+  compared by giving every other Linux target the ordinary 2.8 ms, from 27 Dec
+  15:46 UTC to the 28th: 9 targets of each, no loss in either, so it showed
+  nothing. The short turns stay. Locked memory hasn't been tried by itself.
+- No loss in the 20 Linux targets since the fifth (28 Dec). If it comes back,
+  compare locked memory next (`mem-lock` in `host/qa_vm.py`).
 - The app's hang afterwards is a fault of its own: stopping an isochronous
   stream waits for transfers that never come, so its automatic USB reset
   freezes the window. Made to happen on the board with a shim that swallows the
-  transfers, 4e5d30d froze for good; with c2c9b98 (not merged) it was back in
-  about 5 s.
+  transfers, 4e5d30d froze for good; with the fix (Labrador #550, released
+  28 Dec) it was back in about 5 s.
 
 ### A burst of disk writes in Windows holds up QEMU's main thread, and beside builds the vCPUs wait (2026-12-27)
 
