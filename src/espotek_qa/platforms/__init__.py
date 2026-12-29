@@ -89,9 +89,10 @@ class Target(Protocol):
     platform: Platform
     asset_name: str
 
-    def install(self, guest: Guest, asset: Path, checks: Checks, log_to: Path,
+    def install(self, guest: Guest, asset: Path, signed: bool, checks: Checks, log_to: Path,
                 snap: Callable[[str], None]) -> Installed:
-        """Install the asset as a user would, recording checks. `snap(caption)` takes a VM screenshot."""
+        """Install the asset as a user would, recording checks. `signed` is Release.signed.
+        `snap(caption)` takes a VM screenshot."""
         ...
 
 

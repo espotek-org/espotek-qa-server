@@ -1,6 +1,7 @@
 import pytest
 
-from espotek_qa.release import qa_release_run
+from espotek_qa.release import qa_release_run, qa_repo_and_branch
+from espotek_qa.request import Source
 
 
 def run(id: int, event: str) -> dict:
@@ -22,3 +23,8 @@ def test_a_pull_request_run_never_supplies_the_build():
         qa_release_run("o/r", "qa/x", runs[:2])
     with pytest.raises(ValueError, match="no successful"):
         qa_release_run("o/r", "qa/x", [])
+
+
+@pytest.mark.parametrize("ref, repo", [("qa/x", "espotek-org/labrador"), ("espotek-qa-bot:qa/x", "espotek-qa-bot/labrador")])
+def test_the_qa_bots_builds_come_from_its_fork(ref, repo):
+    assert qa_repo_and_branch("espotek-org/labrador", Source("qa-release", ref).ref) == (repo, "qa/x")

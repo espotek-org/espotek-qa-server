@@ -1,6 +1,6 @@
 """The release under test, from GitHub: a published release, or a QA release (the
-artifacts of a QA Release workflow run, built and signed like a release but
-published nowhere)."""
+artifacts of a QA Release workflow run, built like a release but without
+EspoTek's signatures, and published nowhere)."""
 
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ class Release:
     name: str
     commit: str
     published_at: str
+    signed: bool  # with EspoTek's keys, and notarized: published releases are, QA releases aren't
     assets: dict[str, Asset]
 
     @property
@@ -65,7 +66,7 @@ def fetch_release(repo: str, tag: str) -> Release:
         if algo != "sha256":
             raise ValueError(f"{a['name']}: unexpected digest algorithm {algo}")
         assets[a["name"]] = Asset(a["name"], a["size"], digest, a["updated_at"], a["browser_download_url"])
-    return Release(repo, tag, d["name"], commit, d["published_at"], assets)
+    return Release(repo, tag, d["name"], commit, d["published_at"], True, assets)
 
 
 # Release assets are about 300 MB a release and the poll tests every release, so the cache keeps
@@ -129,10 +130,18 @@ def qa_release_run(repo: str, branch: str, runs: list[dict]) -> dict:
                      f"(of the newest {len(runs)} successful runs on it, none came from either)")
 
 
-def fetch_qa_release(repo: str, branch: str) -> Release:
-    """The newest successful QA Release run on `branch` that built the repo's own code, as a
+def qa_repo_and_branch(release_repo: str, ref: str) -> tuple[str, str]:
+    """Where a QA release's `ref` (request.Source) is: qa/<name> in the release repo, or
+    <owner>:qa/<name> in that owner's fork of it."""
+    owner, colon, branch = ref.rpartition(":")
+    return (f"{owner}/{release_repo.split('/')[1]}" if colon else release_repo), branch
+
+
+def fetch_qa_release(release_repo: str, ref: str) -> Release:
+    """The newest successful QA Release run on `ref` that built its repo's own code, as a
     Release whose assets are its artifacts' files. Each artifact zip is checked against
     GitHub's digest and unpacked into the asset cache, where fetch_asset() finds it."""
+    repo, branch = qa_repo_and_branch(release_repo, ref)
     headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {github_token()}"}
     r = httpx.get(f"https://api.github.com/repos/{repo}/actions/workflows/{QA_WORKFLOW}/runs",
                   params={"branch": branch, "status": "success", "per_page": 100}, headers=headers, timeout=30)
@@ -172,5 +181,5 @@ def fetch_qa_release(repo: str, branch: str) -> Release:
     if not assets:
         raise ValueError(f"{repo} run {run['id']}: no asset-* artifacts")
     log(f"QA release: {QA_WORKFLOW} run {run['id']} on {branch} @ {run['head_sha'][:12]}, {len(assets)} assets")
-    return Release(repo, branch, f"QA Release run {run['run_number']} ({run['html_url']})", run["head_sha"],
-                   run["updated_at"], assets)
+    return Release(repo, ref, f"QA Release run {run['run_number']} ({run['html_url']})", run["head_sha"],
+                   run["updated_at"], False, assets)

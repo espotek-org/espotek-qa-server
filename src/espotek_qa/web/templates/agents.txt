@@ -61,7 +61,8 @@ Controls (POST, JSON in and out; every one needs the API key):
                                   quick, standard (the default) or thorough; tests null
                                   or absent: every test of the level, else up to 20 ids,
                                   dotted prefixes or globs; repeat 1 to 200 (default 1).
-                                  A qa-release source names a branch, "ref": "qa/<name>".
+                                  A qa-release source names a branch, "ref": "qa/<name>",
+                                  or "espotek-qa-bot:qa/<name>" in the QA bot's fork.
                                   202 {"id", "status": "sent", "request"}; 400 {"error"}
                                   for a bad request; 409 {"error"} when 10 normal-priority
                                   requests are already waiting, or when an identical

@@ -293,7 +293,7 @@ class LinuxDebTarget:
         self.id = _target_id("deb", platform)
         self.asset_name = f"Labrador-for-Linux-{platform.image.arch}.deb"
 
-    def install(self, guest: Guest, asset: Path, checks: Checks, log_to: Path, snap) -> Installed:
+    def install(self, guest: Guest, asset: Path, signed: bool, checks: Checks, log_to: Path, snap) -> Installed:
         ok, usb = _lsusb_has_board(guest)
         checks.require("board_visible", "Board visible to the guest over USB passthrough", ok, usb)
         guest.put(asset, f"{STAGE}/{asset.name}")
@@ -361,7 +361,7 @@ class LinuxAppImageTarget:
         self.id = _target_id("appimage", platform)
         self.asset_name = f"Labrador-for-Linux-{platform.image.arch}.AppImage"
 
-    def install(self, guest: Guest, asset: Path, checks: Checks, log_to: Path, snap) -> Installed:
+    def install(self, guest: Guest, asset: Path, signed: bool, checks: Checks, log_to: Path, snap) -> Installed:
         ok, usb = _lsusb_has_board(guest)
         checks.require("board_visible", "Board visible to the guest over USB passthrough", ok, usb)
         app = f"/home/qa/{STAGE}/{asset.name}"

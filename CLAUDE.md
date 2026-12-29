@@ -482,24 +482,25 @@ All in the controller, as systemd units that bootstrap.sh writes:
   expires on 2027-12-02, and every QA-release run fails with a 401 from then
   until it is replaced. The tester holds no other GitHub credential.
 - **QA releases** (2026-11-25): `qa-release.yml` in espotek-org/labrador
-  builds and signs every platform with the release's own per-platform
+  builds every platform with the release's own per-platform
   workflows and keeps the results as the run's `asset-*` artifacts, publishing
   nothing; `continuous.yml` runs it and then publishes those artifacts as
   `continuous`. It runs on any push to a `qa/**` branch, so a branch
   is tested before merging by pushing it as `qa/<name>` and then running
-  `qa run --qa-release qa/<name>` on the tester. Only the main repo's CI has
-  the signing secrets (repository secrets, readable by a workflow on any
-  pushed branch, so anyone with Write already had them; fork PRs get none).
-- **`espotek-qa-bot`** (GitHub account, member of espotek-org, Maintain on
-  `espotek-org/labrador` since 2026-11-25, so it can push `qa/**` branches;
-  the owner wants every maintainer able to push every branch) opens PRs for
-  app and firmware fixes. Its login lives on the owner's dev Mac and, since
+  `qa run --qa-release qa/<name>` on the tester. The QA bot pushes its branches
+  to its fork, which builds them the same way: `--qa-release
+  espotek-qa-bot:qa/<name>` (2026-12-29). Only `master` has the signing keys, so
+  a QA release's Mac app is signed ad hoc, and the two notarization checks run
+  on published releases only.
+- **`espotek-qa-bot`** (GitHub account, member of espotek-org; Triage on
+  `espotek-org/labrador` since 2026-12-29, so everything it pushes goes to its
+  fork, `espotek-qa-bot/labrador`) opens PRs for app and firmware fixes. Its login lives on the owner's dev Mac and, since
   2026-12-25 (owner's decision), on the VM host, outside every VM. No VM that runs
   unreleased builds may ever reach it (owner, 2026-12-01: nothing that can push
   belongs on the machine that runs them). On the Mac, `gh` acts as the bot with
   `GH_CONFIG_DIR=~/.config/gh-espotek-qa-bot`, and the labrador repo has the
-  remotes `bot` (espotek-org/labrador, for `qa/**` branches) and `bot-fork`
-  (espotek-qa-bot/labrador, for PR branches), whose URLs carry the bot's user
+  remotes `bot` (espotek-org/labrador, read only since 2026-12-29) and `bot-fork`
+  (espotek-qa-bot/labrador, for `qa/**` and PR branches), whose URLs carry the bot's user
   name and whose credential helper answers only for that name. air's
   `~/qa-bot/labrador` clone can't push. Owner's rules (2026-11-24): fixes that change the app or
   firmware go through bot PRs (the bot may write the PR opener, since it's
