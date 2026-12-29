@@ -125,6 +125,10 @@ class Run:
 
         try:
             stop.check()
+            # Before the first target, not as each one starts: a release published during the run
+            # replaces the files behind the rolling tag. A file this release lacks fails its own target.
+            for name in sorted({t.asset_name for t in self.targets} & self.release.assets.keys()):
+                fetch_asset(self.release, name)
             # Whoever let a pause run out may have left other firmware on the board under the
             # release's version number, so then it is flashed whatever version it reports.
             ran_out = ran_out_or_none(PATHS)
