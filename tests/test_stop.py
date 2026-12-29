@@ -170,7 +170,7 @@ class FakeTarget:
         self.id = target_id
         self.platform = platform
 
-    def install(self, guest, asset, checks, log_to, snap) -> Installed:
+    def install(self, guest, asset, signed, checks, log_to, snap) -> Installed:
         checks.record("package", "the package installs", True)
         return Installed(labrador="/usr/bin/labrador", labrador_cli="/usr/bin/labrador-cli")
 
@@ -185,7 +185,7 @@ def home(tmp_path: Path, monkeypatch) -> Path:
     return tmp_path
 
 
-RELEASE = Release("espotek-org/labrador", "continuous", "n", "d" * 40, "p",
+RELEASE = Release("espotek-org/labrador", "continuous", "n", "d" * 40, "p", True,
                   {"a": Asset("a", 1, "aa", "t", "u")})
 
 

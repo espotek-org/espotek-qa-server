@@ -95,7 +95,7 @@ class MacTarget:
     def __init__(self, platform: MacPlatform):
         self.platform = platform
 
-    def install(self, guest: Guest, asset: Path, checks: Checks, log_to: Path, snap) -> Installed:
+    def install(self, guest: Guest, asset: Path, signed: bool, checks: Checks, log_to: Path, snap) -> Installed:
         r = guest.run("system_profiler SPUSBDataType | grep -A4 -i labrador", timeout=120, check=False)
         checks.require("board_visible", "Board visible to the guest over USB passthrough", "0xba94" in r.stdout.lower()
                        or "0x2fe4" in r.stdout.lower(), r.stdout.strip())
@@ -105,9 +105,10 @@ class MacTarget:
         guest.run(f"xattr -w com.apple.quarantine \"0081;$(printf %x $(date +%s));Safari;\" {dmg}", timeout=60)
         # The ticket is stapled to the outermost container, the DMG (Apple's guidance), so a user's
         # Mac can verify it offline; the app copied out of it carries none of its own.
-        r = guest.run(f"xcrun stapler validate {dmg}", timeout=300, check=False, log_to=log_to)
-        checks.record("stapled", "Notarization ticket is stapled to the DMG", r.returncode == 0,
-                      (r.stdout + r.stderr).strip()[-300:])
+        if signed:
+            r = guest.run(f"xcrun stapler validate {dmg}", timeout=300, check=False, log_to=log_to)
+            checks.record("stapled", "Notarization ticket is stapled to the DMG", r.returncode == 0,
+                          (r.stdout + r.stderr).strip()[-300:])
         mnt = f"{HOME}/{STAGE}/mnt"
         r = guest.run(f"mkdir -p {mnt} && hdiutil attach -nobrowse -readonly -mountpoint {mnt} {dmg}",
                       timeout=300, check=False, log_to=log_to)
@@ -118,9 +119,10 @@ class MacTarget:
                        r.stderr.strip()[-300:])
         r = guest.run(f"codesign --verify --deep --strict --verbose=2 {APP}", timeout=300, check=False, log_to=log_to)
         checks.record("codesign", "Code signature verifies (deep, strict)", r.returncode == 0, r.stderr.strip()[-400:])
-        r = guest.run(f"spctl --assess --type execute -vv {APP}", timeout=300, check=False, log_to=log_to)
-        checks.record("gatekeeper", "Gatekeeper accepts the downloaded app as notarized", r.returncode == 0
-                      and "Notarized Developer ID" in r.stderr, r.stderr.strip()[-400:])
+        if signed:
+            r = guest.run(f"spctl --assess --type execute -vv {APP}", timeout=300, check=False, log_to=log_to)
+            checks.record("gatekeeper", "Gatekeeper accepts the downloaded app as notarized", r.returncode == 0
+                          and "Notarized Developer ID" in r.stderr, r.stderr.strip()[-400:])
         r = guest.run(f"lipo -archs {APP}/Contents/MacOS/labrador", timeout=60, check=False)
         archs = r.stdout.split()
         checks.record("universal", "labrador is a universal binary (x86_64 and arm64)",

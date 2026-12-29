@@ -43,7 +43,7 @@ id qactl >/dev/null 2>&1 || useradd --system --home-dir /var/lib/qactl --create-
 step "Control script, services and sandboxing"
 install -d -m 755 "$LIB" /etc/espotek-qa
 install -m 755 "$HERE/qa_vm.py" "$HERE/labrador_board.py" "$HERE/relay.py" "$HERE/controller-poweroff" "$LIB/"
-install -m 644 "$HERE/qa-vm@.service" "$HERE/qa-board.service" "$HERE/qa-controller.service" \
+install -m 644 "$HERE/system-qa.slice" "$HERE/qa-vm@.service" "$HERE/qa-board.service" "$HERE/qa-controller.service" \
   "$HERE/qa-unplug.service" "$HERE/qa-relay-off.service" /etc/systemd/system/
 printf 'nameserver 1.1.1.1\nnameserver 1.0.0.1\n' > /etc/espotek-qa/resolv.conf
 for p in qa-vm qa-controller; do
@@ -71,6 +71,11 @@ echo 'options kvm_intel nested=0' > /etc/modprobe.d/espotek-qa.conf
 
 systemctl enable qa-board.service qa-relay-off.service
 systemctl restart qa-board.service  # with what was just installed
+
+step "Nothing runs before the test VM that this machine has no use for"
+# Ubuntu Server starts multipathd (disks with several paths, as in a SAN) at real-time priority, before any guest's
+# CPUs. It held one up for 418 ms on 2026-12-27; a Windows guest loses USB frames after 32. Desktop doesn't have it.
+if systemctl cat multipathd.service >/dev/null 2>&1; then systemctl disable --now multipathd.socket multipathd.service; fi
 
 step "Automatic upgrades don't restart the VMs"
 # Ubuntu installs security updates by itself, and needrestart then restarts every service that has an

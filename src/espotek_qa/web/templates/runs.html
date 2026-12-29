@@ -80,7 +80,7 @@
   <label class="check"><input type="radio" name="source" value="release" {% if form.source == 'release' %}checked{% endif %}> the published release</label>
   <label class="check"><input type="radio" name="source" value="qa-release" {% if form.source == 'qa-release' %}checked{% endif %}> a QA release branch</label>
   <input type="text" name="branch" value="{{ form.branch }}" placeholder="qa/<name>" aria-label="QA release branch" autocomplete="off">
-  <p class="hint">A branch pushed to espotek-org/labrador as qa/&lt;name&gt; is built and signed by its QA Release workflow; the newest successful build is tested.</p>
+  <p class="hint">A branch pushed to espotek-org/labrador as qa/&lt;name&gt;, or to the QA bot's fork (written espotek-qa-bot:qa/&lt;name&gt;), is built by its QA Release workflow; the newest successful build is tested.</p>
   <label>Targets</label>
   {% for t in targets %}<label class="check"><input type="checkbox" name="targets" value="{{ t }}" {% if t in form.getlist('targets') %}checked{% endif %}> {{ t }}</label>{% endfor %}
   <p class="hint">With none ticked, every target the tester enables is tested.</p>

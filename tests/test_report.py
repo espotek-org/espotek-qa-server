@@ -57,9 +57,9 @@ def test_auto_qa_problem_names_only_the_logs_that_were_saved(tmp_path: Path):
 
 def test_release_fingerprint_follows_assets():
     a = Asset("x.deb", 1, "aa", "t", "u")
-    r1 = Release("o/r", "t", "n", "c" * 40, "p", {"x.deb": a})
-    r2 = Release("o/r", "t", "n", "c" * 40, "p", {"x.deb": Asset("x.deb", 1, "bb", "t", "u")})
-    assert r1.fingerprint == Release("o/r", "t", "n", "c" * 40, "p", {"x.deb": a}).fingerprint
+    r1 = Release("o/r", "t", "n", "c" * 40, "p", True, {"x.deb": a})
+    r2 = Release("o/r", "t", "n", "c" * 40, "p", True, {"x.deb": Asset("x.deb", 1, "bb", "t", "u")})
+    assert r1.fingerprint == Release("o/r", "t", "n", "c" * 40, "p", True, {"x.deb": a}).fingerprint
     assert r1.fingerprint != r2.fingerprint
 
 

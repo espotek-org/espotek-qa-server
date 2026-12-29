@@ -688,6 +688,37 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   commented "unused will remove"), the biggest part of each frame's work on air.
 - The GUI silently ignores a failed calibration read.
 
+### The Linux VM sometimes loses the board's stream for good, and the cause isn't known (2026-12-28)
+
+- **How to recognise it:** the target's `logs/serial.log` repeats "xhci_hcd
+  0000:00:03.0: ERROR Transfer event TRB DMA ptr not part of current TD" for
+  about a second, on every isochronous endpoint. No transfer comes back after
+  that. The tests report 0 samples, and the app makes no progress until the
+  runner stops it (`auto_qa.run`). It follows no build of the app: test that
+  target again.
+- 5 in 37 Linux targets that used the board from 26 Dec 21:00 UTC, none in the
+  77 before on this host. The five: 20261226-230549-11057e7 (linux-deb),
+  20261227-083926-4d4039d (linux-deb and linux-appimage),
+  20261227-100107-51297b0 (linux-deb), 20261227-152808-1acb658 (linux-appimage,
+  about a second before that run was stopped by hand).
+- Ruled out: a stall on the host (a trace showed nothing over 4 ms at the three
+  it covered on 27 Dec), builds (only the first ran beside any), deep CPU
+  sleep (it was blocked during the fifth), a restart of the host (the fifth came
+  after one), and the app's USB code (51297b0 lost the stream, and 8027df2, with
+  the same USB code, hasn't in 14 targets).
+- Two changes to the test VMs came in just before: locked memory (26 Dec) and
+  0.2 ms CPU turns (27 Dec 03:45 UTC; the first loss is older). The turns were
+  compared by giving every other Linux target the ordinary 2.8 ms, from 27 Dec
+  15:46 UTC to the 28th: 9 targets of each, no loss in either, so it showed
+  nothing. The short turns stay. Locked memory hasn't been tried by itself.
+- No loss in the 20 Linux targets since the fifth (28 Dec). If it comes back,
+  compare locked memory next (`mem-lock` in `host/qa_vm.py`).
+- The app's hang afterwards is a fault of its own: stopping an isochronous
+  stream waits for transfers that never come, so its automatic USB reset
+  freezes the window. Made to happen on the board with a shim that swallows the
+  transfers, 4e5d30d froze for good; with the fix (Labrador #550, released
+  28 Dec) it was back in about 5 s.
+
 ### A burst of disk writes in Windows holds up QEMU's main thread, and beside builds the vCPUs wait (2026-12-27)
 
 - The loss left open below happened again with a trace running: run
@@ -722,6 +753,21 @@ server waits 120 s for `progress.log` and records "this build doesn't support
   minutes. It doesn't end them (longest 34 ms), so a test beside a build can
   still lose frames. Before blaming a build of the app for lost frames, look at
   whether one of these ran: `journalctl -u 'build-vm@*'`.
+- **How often, with builds one after another all the time** (run
+  20261227-061952-4e5d30d, with the disk and the short turns fixed): 3 losses in
+  8 rounds of 71 tests on Windows. All three are the 2,048-frame
+  skip: about 2,185 frames dropped, then the app restarts the stream. At each,
+  no single wait was over 14 ms, but the vCPUs waited 5 to 9 ms again and again.
+- **"The frequency of the test before, and no frame lost" is that same loss.** The
+  restart takes about as long as a test waits before it measures, so the
+  buffer still holds the old signal: 2,242 Hz where 829.6 was asked for, then
+  829.6 where 2,242 was. `logs/auto-qa.log` says `iso6: restarted all 112
+  transfers together` just before it. Three in 20,445 recorded waveform tests.
+- The test VM's CPU weight of 1000 never counted: it was alone in its slice.
+  `host/system-qa.slice` puts it before the host's other VMs and services.
+  Builds still go before it.
+- `multipathd`, which Ubuntu Server starts at a real-time priority, held a vCPU
+  up for 418 ms once and 88 ms once in the same run. `host/setup.sh` switches it off.
 
 ### Beside builds the host swapped the test VM out, and QEMU waited up to 98 ms for it (2026-12-26)
 

@@ -250,7 +250,7 @@ class Run:
                     live.update("installing")
                     guest.run(platform.mkdir_stage_cmd(), timeout=platform.command_timeout_s)
                     try:
-                        installed = target.install(guest, asset, live.install, logs / "install.log",
+                        installed = target.install(guest, asset, self.release.signed, live.install, logs / "install.log",
                                                    lambda caption: screens.take(sess, caption))
                     except InstallFailed as e:
                         screens.take(sess, "install failed")

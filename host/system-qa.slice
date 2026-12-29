@@ -1,0 +1,10 @@
+# The test VM and the board's service, as one group inside system.slice. A weight counts only against its
+# neighbours in the same slice: until 2026-12-27 the test VM's 1000 was in a slice where it was alone, so the
+# host's other VMs and services each got as much as it did. Builds have a slice of their own outside
+# system.slice, with twice its weight. That is the owner's decision (they never wait for QA), and this keeps it.
+[Unit]
+Description=The Labrador QA test VM and its board, before the host's other VMs and services
+
+[Slice]
+CPUWeight=1000
+IOWeight=500
