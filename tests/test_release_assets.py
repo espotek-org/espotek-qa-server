@@ -20,7 +20,7 @@ def test_every_file_is_fetched_before_the_first_target(tmp_path: Path, monkeypat
     monkeypatch.setattr(runner.Run, "_run_target",
                         lambda self, target: (events.append(f"test {target.id}"), ("pass", ""))[1])
     files = ("app.deb", "app.dmg")
-    release = Release("espotek-org/labrador", "continuous", "n", "d" * 40, "p",
+    release = Release("espotek-org/labrador", "continuous", "n", "d" * 40, "p", True,
                       {name: Asset(name, 1, "aa", "t", "u") for name in files})
     targets = [SimpleNamespace(id=i, platform=SimpleNamespace(name=i), asset_name=name)
                for i, name in (("linux-deb", "app.deb"), ("macos", "app.dmg"), ("windows7", "not in this release"))]
