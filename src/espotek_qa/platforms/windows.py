@@ -576,7 +576,7 @@ class WindowsTarget:
         self.platform = platform
         self.id = platform.name
 
-    def install(self, guest: Guest, asset: Path, checks: Checks, log_to: Path, snap) -> Installed:
+    def install(self, guest: Guest, asset: Path, signed: bool, checks: Checks, log_to: Path, snap) -> Installed:
         p = self.platform
         before = _device_status(guest)
         checks.require("board_visible", "Board visible to the guest over USB passthrough", "VID_03EB" in before, before)

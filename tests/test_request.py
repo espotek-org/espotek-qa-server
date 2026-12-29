@@ -56,7 +56,8 @@ def test_bad_fields_are_refused(fields):
 
 
 @pytest.mark.parametrize("kind, ref", [
-    ("qa-release", "unified-app"), ("qa-release", "qa/"), ("qa-release", None), ("qa-release", "qa/a b"),
+    ("qa-release", "unified-app"), ("qa-release", "qa/"), ("qa-release", "stranger:qa/x"),
+    ("qa-release", "espotek-qa-bot:master"), ("qa-release", "espotek-qa-bot:stranger:qa/x"), ("qa-release", None), ("qa-release", "qa/a b"),
     ("qa-release", "qa/../x"), ("release", "v1 --upload-pack=x"), ("release", ""), ("branch", "qa/x"),
 ])
 def test_bad_sources_are_refused(kind, ref):

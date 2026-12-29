@@ -14,7 +14,7 @@ from espotek_qa.config import Paths
 from espotek_qa.release import Asset, Release
 from espotek_qa.request import RunRequest, Source
 
-RELEASE = Release("espotek-org/labrador", "unified-continuous", "n", "d" * 40, "p", {"a": Asset("a", 1, "aa", "t", "u")})
+RELEASE = Release("espotek-org/labrador", "unified-continuous", "n", "d" * 40, "p", True, {"a": Asset("a", 1, "aa", "t", "u")})
 
 
 class Board:

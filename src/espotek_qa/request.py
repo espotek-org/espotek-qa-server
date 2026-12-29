@@ -31,15 +31,18 @@ MAX_TEST_ITEMS = 20
 # specially apart from *, which every platform's launcher quotes.
 _TEST_ITEM = re.compile(r"[a-z0-9_*][a-z0-9_.*-]{0,79}")
 _TAG = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
-# The QA Release workflow only builds branches under qa/.
-_QA_BRANCH = re.compile(r"qa/[A-Za-z0-9][A-Za-z0-9._-]{0,79}")
+# The QA Release workflow only builds branches under qa/. A branch of a fork is written the way
+# GitHub writes it, <owner>:qa/<name>, and only these owners' forks supply builds: a build runs on
+# the real board, so whoever can push to one of them can put code there.
+QA_FORK_OWNERS = ("espotek-qa-bot",)
+_QA_BRANCH = re.compile(rf"(?:(?:{'|'.join(QA_FORK_OWNERS)}):)?qa/[A-Za-z0-9][A-Za-z0-9._-]{{0,79}}")
 
 
 @dataclass(frozen=True)
 class Source:
     """Where the build comes from. kind "release": the published release with tag `ref`,
     or the tag config.toml names when ref is None. kind "qa-release": the newest successful
-    QA Release workflow run on branch `ref` (qa/<name>)."""
+    QA Release workflow run on branch `ref` (qa/<name>, or <owner>:qa/<name> in a fork)."""
     kind: str
     ref: str | None
 
@@ -50,7 +53,8 @@ class Source:
             if self.ref is not None and not (isinstance(self.ref, str) and _TAG.fullmatch(self.ref)):
                 raise ValueError(f"release tag {self.ref!r} is not a tag name")
         elif not (isinstance(self.ref, str) and _QA_BRANCH.fullmatch(self.ref)):
-            raise ValueError(f"QA release branch {self.ref!r} is not of the form qa/<name>")
+            raise ValueError(f"QA release branch {self.ref!r} is not of the form qa/<name>, or <owner>:qa/<name> "
+                             f"in a fork of {', '.join(QA_FORK_OWNERS)}")
 
     def to_json(self) -> dict:
         return {"kind": self.kind, "ref": self.ref}
