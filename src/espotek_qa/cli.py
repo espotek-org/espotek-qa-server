@@ -241,6 +241,13 @@ def cmd_stop(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_tidy(args: argparse.Namespace) -> int:
+    from .tidy import tidy
+
+    tidy(PATHS)
+    return 0
+
+
 def cmd_vm_build(args: argparse.Namespace) -> int:
     from .platforms.registry import platform
 
@@ -368,6 +375,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("poll", help="test the release if it changed since the last run")
     p.set_defaults(fn=cmd_poll)
+
+    p = sub.add_parser("tidy", help="compress the results of runs over 7 days old and delete those over 60 days old, "
+                                    "while the tester is idle")
+    p.set_defaults(fn=cmd_tidy)
 
     vm = sub.add_parser("vm", help="golden VM images").add_subparsers(dest="vmcmd", required=True)
     p = vm.add_parser("build", help="build a platform's golden image")

@@ -17,6 +17,7 @@ from the tester's admin account (spool.py).
 
 from __future__ import annotations
 
+import gzip
 import hmac
 import json
 import os
@@ -31,6 +32,7 @@ from .. import spool
 from ..pause import in_force
 from ..platforms.registry import TARGETS
 from ..request import LEVELS, MAX_REPEAT, RunRequest, Source, parse_tests
+from ..tidy import stored
 
 # Groups of the results the server records itself, which no --auto-qa selection names.
 SERVER_GROUPS = ("install", "board", "auto_qa")
@@ -179,7 +181,8 @@ def create_app(results_dir: Path, spool_dir: Path, api_key: str) -> Flask:
         path = safe_join(str(results_dir), run_id, target, subdir)
         if path is None or not os.path.isdir(path):
             return []
-        return sorted(f"{subdir}/{name}" for name in os.listdir(path) if os.path.isfile(os.path.join(path, name)))
+        return sorted(f"{subdir}/{name.removesuffix('.gz')}" for name in os.listdir(path)
+                      if os.path.isfile(os.path.join(path, name)))
 
     # --- pages ----------------------------------------------------------------
 
@@ -319,7 +322,7 @@ def create_app(results_dir: Path, spool_dir: Path, api_key: str) -> Flask:
             """Whether an artifact a report names was saved: reports written before 28 Nov 2026
             name the app's logs even for sessions that broke before either was copied."""
             path = safe_join(str(results_dir), run_id, target, p)
-            return path is not None and os.path.isfile(path)
+            return path is not None and stored(Path(path)) is not None
 
         return render_template("target.html", run=summary, entry=entry, report=report, tests=tests,
                                not_run=not_run, repeats=repeats, screens=screens["screens"], saved=saved,
@@ -328,11 +331,17 @@ def create_app(results_dir: Path, spool_dir: Path, api_key: str) -> Flask:
     @app.get("/files/<path:path>")
     def files(path: str):
         full = safe_join(str(results_dir), path)
-        if full is None or not os.path.isfile(full):
+        file = None if full is None else stored(Path(full))
+        if file is None:
             abort(404)
         text_like = path.endswith((".log", ".txt", ".csv", ".json", ".argv"))
-        resp = send_from_directory(results_dir, path, mimetype="text/plain; charset=utf-8" if text_like else None,
-                                   max_age=3600)
+        mimetype = "text/plain; charset=utf-8" if text_like else None
+        if file.name == f"{os.path.basename(path)}.gz":  # an old run's (tidy.py)
+            resp = Response(gzip.decompress(file.read_bytes()), mimetype=mimetype)
+            resp.cache_control.max_age = 3600
+        else:
+            # For an old run's picture this is WebP, and the response says so.
+            resp = send_from_directory(results_dir, file.relative_to(results_dir), mimetype=mimetype, max_age=3600)
         # A build under test writes these files, so one could be a page with a script. Sandboxed,
         # it opens in an origin of its own and runs nothing, whatever its type.
         resp.headers["Content-Security-Policy"] = "sandbox"

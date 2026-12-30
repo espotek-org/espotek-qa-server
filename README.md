@@ -185,6 +185,7 @@ qa queue list                 # what is queued and running, each item's priority
 qa queue cancel <id>          # cancel a queued request (one that has started is stopped)
 qa stop [run_id]              # stop a run cleanly, whoever started it (default: the one in progress)
 qa poll                       # what the timer runs: test the release if it changed
+qa tidy                       # what an hourly timer runs: compress results after 7 days, delete after 60
 qa vm build linux --force     # rebuild a golden image (linux, linux-i386, windows7, windows7-x86,
                               # windows10, windows10-x86, windows11)
 qa vm shell linux             # fresh throwaway session with the board attached, and a shell in it

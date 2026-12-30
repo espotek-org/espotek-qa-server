@@ -178,6 +178,25 @@ OnUnitInactiveSec=15min
 [Install]
 WantedBy=timers.target
 EOF
+unit espotek-qa-tidy.service <<EOF
+[Unit]
+Description=Compress and delete old Labrador QA results
+[Service]
+Type=oneshot
+User=$ADMIN_USER
+Nice=10
+ExecStart=/usr/local/bin/qa tidy
+TimeoutStartSec=infinity
+EOF
+unit espotek-qa-tidy.timer <<EOF
+[Unit]
+Description=Tidy old Labrador QA results every hour
+[Timer]
+OnBootSec=30min
+OnUnitInactiveSec=1h
+[Install]
+WantedBy=timers.target
+EOF
 # Starts whenever the spool has a file in it and at boot (so a queue left by a reboot carries on),
 # and again if it crashes; it exits by itself once the spool and the queue are empty. KillMode
 # leaves the run it started alone when only the dispatcher stops.
@@ -233,6 +252,8 @@ for _ in $(seq 1 30); do
 done
 curl -fsS "http://127.0.0.1:$WEB_PORT/healthz" >/dev/null || die "the results site isn't answering on 127.0.0.1:$WEB_PORT; see journalctl -u espotek-qa-web"
 echo "results site up on 127.0.0.1:$WEB_PORT"
+# Only now: what it compresses, only a site running this version can show.
+sudo systemctl enable --quiet --now espotek-qa-tidy.timer
 
 step "Done"
 missing=$(/usr/local/bin/qa platforms --missing | tr '\n' ' ')
