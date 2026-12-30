@@ -42,6 +42,8 @@ A null request means the run was recorded before requests existed.
 
 Files: /files/<run_id>/<target>/<path> serves any artifact named in a
 report (paths in report.json are relative to /files/<run_id>/<target>/).
+Results over 7 days old are compressed: a .png then arrives as WebP (see its
+Content-Type) and everything else as it was. After 60 days a run is deleted.
 A target's logs[] lists its log files, which vary by platform: usually
 logs/install.log, logs/auto-qa.log (the app's output) and, for VMs,
 logs/serial.log and logs/qemu.log. The app's own progress is at

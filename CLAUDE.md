@@ -459,6 +459,11 @@ All in the controller, as systemd units that bootstrap.sh writes:
 - One test VM at a time: runs, image builds and `qa vm shell` all hold
   `state/vm.lock`, and the host refuses to start a second one.
 - `espotek-qa-poll.timer` (admin account `qa`, every 15 min): `qa poll`
+- `espotek-qa-tidy.timer` (admin account, hourly): `qa tidy` (`tidy.py`) compresses
+  runs over 7 days old and deletes those over 60 days old (owner, 2026-12-30),
+  only while the tester is idle. Addresses under `/files/` stay the same; an old
+  picture arrives as WebP. Put what matters of a run in FINDINGS.md, because after
+  60 days its pages are gone
 - `espotek-qa-dispatch` (admin account): `qa dispatch`, started whenever the
   spool has a file in it (the `.path` unit), at boot so a queue left by a reboot
   carries on, and again if it crashes; each `qa run` it starts logs to
@@ -624,7 +629,7 @@ through a stand-in platform, the spool's strict reading (the low-priority
 owner check included), the dispatcher's queue against a stand-in `qa run`
 (priorities, both caps, the poll lock holding it, and the low-priority limit
 with its SIGTERM and its SIGKILL of a stand-in that ignores SIGTERM), `qa poll`
-with a stand-in release, closing abandoned runs and the cache pruning. End-to-end behaviour is only proven by a real run on
+with a stand-in release, closing abandoned runs, the cache pruning and the tidying of old results. End-to-end behaviour is only proven by a real run on
 the tester, and the live site by `uv run scripts/check_site.py
 https://qa-results.espotek.com`, which exits 1 on any link that isn't 200.
 
